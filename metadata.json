@@ -1,0 +1,8 @@
+{
+  "name": "Twiggy Genie",
+  "description": "Constraint-aware AI food commerce agent with deterministic backend safety and policy enforcement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
