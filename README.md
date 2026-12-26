@@ -20,6 +20,7 @@ The model interprets a request. The backend decides what is permitted. The user 
 | Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Test results | [TEST_RESULTS.md](TEST_RESULTS.md) |
 | Current phase | [CURRENT_PHASE.md](CURRENT_PHASE.md) |
+| AI Usage & Safety Disclosure | [AI.md](AI.md) |
 
 ---
 
