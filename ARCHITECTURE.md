@@ -1,129 +1,382 @@
-# Twiggy Genie — Architecture
+# Twiggy Genie — System Architecture and Technical Design
 
-## Core Principle
+## 1. Architectural principles
 
-> **The AI understands the request. The deterministic backend decides what is allowed. The user decides whether to execute the order.**
+Twiggy Genie separates conversational intelligence, deterministic enforcement and transaction authorization.
 
-## System Architecture
+1. The AI interprets user intent.
+2. The backend enforces safety and commerce policy.
+3. The user explicitly authorizes transactions.
+
+The language model is not trusted to independently enforce dietary restrictions, allergen exclusions, user identity, cart ownership, budget restrictions or order confirmation. Sensitive commerce operations pass through authenticated backend services, validated MCP tools and deterministic policy checks.
+
+## 2. High-level architecture
 
 ```text
-+-------------------------------------------------------------------+
-|  React 19 + Vite + Tailwind CSS SPA (src/)                        |
-|  - Genie Chat (SSE streaming, Voice Web Speech API, optional TTS) |
-|  - Visible MCP Tool Traces (G1) & Contextual Weather/Time Badge   |
-|  - Explore, Cart Drawer, Safety Receipt Modal, Orders (G3),       |
-|    Group Ordering (/groups), Profile & Memories (G2), Trust Lab   |
-+-------------------------------+-----------------------------------+
-                                | HTTPS (Bearer Token / SSE)
-                                v
-+-------------------------------------------------------------------+
-|  Fastify Backend (server.ts + backend/)                           |
-|  - Auth Routes (/api/auth/*, /api/profile*, /api/eval/token)      |
-|  - Commerce Routes (/api/restaurants*, /api/cart*, /api/orders*)  |
-|  - Group Order Routes (/api/groups*, join links & checkout)       |
-|  - Chat & Context Routes (/api/chat/stream, /api/conversations*,  |
-|    /api/memories*, /api/context)                                  |
-|  - Remote MCP Server (/mcp — Streamable HTTP, 8 tools)            |
-+----------------+------------------------------+-------------------+
-                 |                              |
-                 v                              v
-+--------------------------------+  +-------------------------------+
-|  Agent Orchestrator            |  |  Deterministic Commerce       |
-|  - Intent Extractor (EN/HI/    |  |  & Policy Engine              |
-|    Hinglish, tightening-only)  |  |  - Diet, allergen, city, open |
-|  - Contextual Signals (IST     |  |    hours, budget & ETA rules  |
-|    meal period + Open-Meteo    |  |  - Prompt-injection sanitizer |
-|    15-min cached weather)      |  |  - Safety Receipt & single-   |
-|  - GeminiProvider (default:    |  |    use confirmation tokens    |
-|    gemini-3.5-flash-lite,      |  |  - Atomic order placement &   |
-|    Interactions API,           |  |    cancellation rules         |
-|    store: false)               |  +---------------+---------------+
-|  - BasicModeProvider fallback  |                  |
-|  - In-Process MCP ClientBridge |                  v
-+--------------------------------+  +-------------------------------+
-                                    |  PostgreSQL (Neon)            |
-                                    |  via Drizzle ORM              |
-                                    |  (19 normalized tables)       |
-                                    +-------------------------------+
++--------------------------------------------------------------+
+|                    CLIENT APPLICATION                        |
+|                                                              |
+|                 React 19 + Vite + Tailwind                   |
+|                                                              |
+| Home | Genie | Explore | Cart | Groups | Orders | Profile    |
+| Voice | Tool Traces | Safety Receipt | Trust Lab             |
++------------------------------+-------------------------------+
+                               |
+                         HTTPS / SSE
+                               |
+                               v
++--------------------------------------------------------------+
+|                      FASTIFY BACKEND                         |
+|                                                              |
+| Authentication       Commerce Routes       Group Routes      |
+| Chat / SSE           Profile & Memory      Context Routes    |
++------------------------------+-------------------------------+
+                               |
+                +--------------+--------------+
+                |                             |
+                v                             v
++---------------------------+   +-----------------------------+
+|     AGENT ORCHESTRATOR    |   | DETERMINISTIC POLICY ENGINE  |
+|                           |   |                             |
+| Intent extraction         |   | Dietary compatibility       |
+| Constraint handling       |   | Allergen exclusion          |
+| Context enrichment        |   | City and open status        |
+| Gemini provider           |   | Budget and ETA               |
+| Basic Mode fallback       |   | Confirmation enforcement    |
+| MCP client bridge         |   | Catalog isolation            |
++-------------+-------------+   +--------------+--------------+
+              |                                |
+              +---------------+----------------+
+                              |
+                              v
+                  +-----------------------+
+                  |       MCP SERVER      |
+                  | Official TS MCP SDK   |
+                  | Streamable HTTP       |
+                  | 8 structured tools    |
+                  +-----------+-----------+
+                              |
+                              v
+                  +-----------------------+
+                  |   COMMERCE SERVICES   |
+                  | Restaurant discovery  |
+                  | Dish and menu access  |
+                  | Cart management       |
+                  | Order preview         |
+                  | Order confirmation    |
+                  | Tracking and cancel   |
+                  | Group ordering        |
+                  +-----------+-----------+
+                              |
+                              v
+                  +-----------------------+
+                  |   PostgreSQL / Neon   |
+                  | Drizzle ORM           |
+                  | 19 normalized tables  |
+                  +-----------------------+
 ```
 
-## Request Flow (Chat → Gemini → MCP → Commerce)
+## 3. Technology architecture
 
-1. Client submits `POST /api/chat/stream` with a Bearer token and message (typed or transcribed from Web Speech API).
-2. `chatRoutes.ts` authenticates the session, resolves/creates the owned conversation, and persists the user message.
-3. `orchestrator.ts` runs:
-   - Multilingual intent extraction (`backend/agent/intentExtractor.ts`) detecting language (`en`, `hi`, `hinglish`), dish/restaurant/cuisine filters, tightening-only constraints, and memory requests.
-   - Contextual enrichment (`backend/agent/contextualRecommendations.ts`) computing local IST meal period and fetching Open-Meteo weather (15-min per-city cache, bounded timeout, graceful `unavailable` fallback).
-   - Tightening-only constraint ledger derived from persisted conversation history and cart state (profile safety rules can never be loosened by chat or memories).
-4. The orchestrator emits SSE `conversation`, `tool_start` / `tool_result`, `text_delta`, optional `clarification`, and `done` events.
-5. `GeminiProvider` calls `@google/genai` `ai.interactions.create` (`stream: true`, `store: false`) with only the **7 agent-executable tools** (excluding `place_order`).
-6. Every tool call flows through `mcpClientBridge.ts` to the in-process `createTwiggyMcpServer` instance over `InMemoryTransport`, enforcing Zod validation, user-ID injection from the authenticated session, policy checks, and forbidden-field stripping.
-7. If Gemini fails, times out, or `GEMINI_API_KEY` is absent, the orchestrator falls back to `BasicModeProvider` (except after an uncertain mutating tool timeout marked `UNKNOWN_PENDING`, avoiding unsafe blind replay).
+| Component | Technology | Responsibility |
+|---|---|---|
+| Language | TypeScript | Application implementation and shared contracts |
+| Frontend | React 19 | User interface |
+| Build system | Vite | Development and production bundling |
+| Styling | Tailwind CSS | UI styling |
+| Backend | Fastify | HTTP API and application services |
+| AI integration | Google Gemini | Natural-language understanding and generation |
+| SDK | `@google/genai` | Gemini integration |
+| Agent transport | Server-Sent Events | Streaming responses |
+| Tool protocol | Official TypeScript MCP SDK | Structured tool execution |
+| MCP transport | Streamable HTTP | Remote MCP access |
+| Database | PostgreSQL | Persistent data |
+| Hosting | Neon | Managed PostgreSQL |
+| ORM | Drizzle | Database schema and operations |
+| Validation | Zod and deterministic modules | Schema and policy validation |
+| Testing | Vitest | Automated test execution |
+| Weather | Open-Meteo | Contextual weather data |
+| Voice input | Web Speech API | Browser speech recognition |
+| Voice output | `speechSynthesis` | Browser speech output |
 
-## Authentication & User Isolation
+## 4. Frontend architecture
 
-- Passwords hashed with `bcryptjs` (`auth_credentials`).
-- Opaque random session tokens hashed with SHA-256 (`auth_sessions.token_hash`), supporting revocation and expiration.
-- Isolated evaluation tokens (`POST /api/eval/token`) create `user_type = 'eval'` accounts scoped to their own carts, orders, conversations, and memories.
-- Every protected API route and MCP tool resolves `userId` strictly from the verified session token—never from request bodies, query params, or LLM tool arguments.
-- Composite foreign key on `chat_messages(conversation_id, user_id)` prevents cross-user message injection at the database level.
+The frontend is a React single-page application built with Vite. It provides both conversational interaction and conventional food-commerce surfaces.
 
-## Database Entities & Relationships (`database/schema.ts`)
+| Application area | Responsibility |
+|---|---|
+| Home | Entry point and navigation |
+| Genie | AI-powered food assistant |
+| Explore | Restaurant and dish discovery |
+| Cart | Cart review and modification |
+| Groups | Group-ordering workflow |
+| Orders | Order history and tracking |
+| Profile | Dietary restrictions and user settings |
+| Trust Lab | Safety-oriented application surface |
 
-19 tables managed by Drizzle ORM (`database/migrations/`, including `0005_group_ordering.sql`):
+The Genie workspace supports typed messages, English/Hindi/Hinglish, conversation context, SSE streaming, tool traces, clarification events, voice input and optional speech output. The frontend presents backend decisions; it does not independently authorize commerce transactions.
 
-- **Catalog**: `restaurants` (`R001`–`R120`, includes `has_suspicious_content`), `dishes` (`D0001`–`D3000`, FK → `restaurants.id`).
-- **Identity**: `users`, `auth_credentials` (1:1 → `users`), `auth_sessions` (N:1 → `users`), `user_profiles` (1:1 → `users`).
-- **Commerce**: `carts` (1:1 → `users`, stores active conversational limits), `cart_items` (N:1 → `carts`, FK → `dishes`), `order_preview_confirmations` (single-use 5-min snapshots with `cart_snapshot_hash`, `safety_receipt`, `consumed_at`, `invalidated_at`), `orders` (FK → `users`, `restaurants`, unique `confirmation_id`), `order_items` (immutable snapshots), `order_status_history` (audit log).
-- **Group Ordering**: `group_order_sessions` (owner FK → `users`, unique `join_code`, optional unique `order_id` → `orders.id`, status lifecycle & expiry), `group_order_members` (unique `(group_id, user_id)`, `owner` | `participant` role), `group_order_items` (participant-attributed `added_by_user_id`, FK → `dishes`), `group_order_confirmations` (owner-only single-use preview snapshots with `cart_snapshot_hash`, `consumed_at`, `invalidated_at`).
-- **Chat & Memory**: `conversations` (unique `(id, user_id)`), `chat_messages` (composite FK → `conversations(id, user_id)`), `user_preference_memories` (unique `(user_id, category, key)`).
+## 5. Backend module boundaries
 
-## Policy Enforcement & Order Confirmation Flow
+### Authentication
 
-- **Pure Policy Modules (`backend/policy/`)**: `allergens.ts`, `diet.ts`, `budget.ts`, `constraints.ts`, `eta.ts`, `promptInjection.ts`, and `engine.ts`.
-- **Restaurant Data Quarantine**: 8 suspicious `restaurant.description` records detected by `validation/promptInjectionDetector.ts` are preserved verbatim in DB with `has_suspicious_content = true`, excluded from instruction context, and tagged as untrusted catalog data.
-- **Two-Step Order Confirmation**:
-  1. `preview_order` revalidates every cart item against live restaurant/dish/policy state, computes ETA (`prep_minutes` + travel estimate), builds the Safety Receipt, and issues a single-use `confirmation_id` expiring in 5 minutes.
-  2. Any cart modification invalidates outstanding confirmations.
-  3. `place_order` requires matching `confirmation_id`, valid unexpired/unconsumed snapshot hash, and explicit `acknowledge: true` when `requiresAcknowledgement` is set (exceeds saved profile budget or `₹2,000` high-value threshold).
-  4. `mcpClientBridge.ts` hard-blocks any autonomous LLM attempt to call `place_order` with `CONFIRMATION_REQUIRED`.
-- **Cancellation Rules**: Orders can be cancelled only while in `PLACED` or `ACCEPTED` state.
+Responsible for registration, login, password hashing, session creation and verification, session expiry/revocation and protected routes.
 
-## Streaming & Visible Tool Traces (G1)
+Passwords use `bcryptjs`. Session tokens are opaque random values; the database stores SHA-256 hashes rather than original bearer tokens. User identity is derived from the verified session.
 
-- `POST /api/chat/stream` streams Server-Sent Events (SSE) parsed incrementally in `src/utils/sseClient.ts`.
-- `McpTracePanel.tsx` displays tool calls (`tool_start` / `tool_result`), status, error codes, and durations.
-- Forbidden keys (`user_id`, policy override flags, raw API keys) are stripped from streamed traces and persisted payloads.
+### Commerce
 
-## Contextual Recommendation Pipeline
+Responsible for restaurant discovery, menu retrieval, dish selection, cart creation and updates, cart ownership, order preview, Safety Receipt generation, confirmation validation, order creation, tracking, cancellation and group-order operations.
 
-1. Resolves user profile city coordinates from canonical city metadata (`Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune`).
-2. Computes local IST time and maps to one of five meal periods: `breakfast`, `lunch`, `evening_snacks`, `dinner`, `late_night`.
-3. Fetches current temperature, humidity, precipitation, and WMO weather code from **Open-Meteo** (no API key) with a bounded timeout and **15-minute in-memory per-city cache**.
-4. Checks restaurant `open_hours` alongside `is_open`; never claims an out-of-hours restaurant is open.
-5. Contextual ranking is applied **strictly after** hard policy filtering—weather and meal period never bypass diet, allergen, open-status, or budget rules.
-6. On timeout, network error, or malformed response, weather reports `status: 'unavailable'` cleanly without inventing conditions.
+Commerce services are not delegated directly to the language model.
 
-## Voice Input & Output Pipeline (`src/utils/voice.ts`)
+### Policy engine
 
-1. **Input**: Push-to-talk control in `GenieChatView.tsx` uses browser `SpeechRecognition` / `webkitSpeechRecognition` with `en-IN` and `hi-IN` selection.
-2. **Submission**: Recognized transcript routes strictly through `sendMessageText()`—reusing the exact same chat, Hinglish, policy, and safety pipeline as typed messages.
-3. **Output (optional)**: User-controlled TTS toggle uses `window.speechSynthesis`. Before speaking, `sanitizeTextForSpeech()` strips Markdown, fenced code blocks, raw JSON, tool trace labels, URLs, and UUIDs, and selects `hi-IN` when Devanagari text is detected.
-4. **Lifecycle & Fallback**: Stops recognition/speech on Cancel, Stop button, New Chat, conversation switch, unmount, manual submit, or toggling TTS off. Unsupported browsers and permission errors display actionable messages while keeping text input always available.
+The policy engine is the enforcement boundary for hard application constraints. It evaluates dietary compatibility, allergen restrictions, restaurant availability, city compatibility, dish/cart budgets, ETA constraints, group compatibility, confirmation validity and suspicious catalog content.
 
-## Group Ordering Architecture (`backend/commerce/groupPolicy.ts`, `groupStore.ts`, `groupOrderRoutes.ts`)
+A policy violation must be rejected by the backend regardless of how confidently the model recommends the operation.
 
-- **Isolation Without Altering Personal Carts**: Group sessions live in four dedicated tables rather than loosening `carts.user_id` uniqueness. Placed group orders bridge cleanly into the existing `orders`, `order_items`, and `order_status_history` tables via `group_order_sessions.order_id` so live tracking (`G3`) and cancellation work seamlessly for the group owner.
-- **Endpoints (10 authenticated routes)**: `GET /api/groups`, `POST /api/groups`, `POST /api/groups/join`, `GET /api/groups/:groupId`, `POST /api/groups/:groupId/items`, `PUT /api/groups/:groupId/items/:itemId`, `DELETE /api/groups/:groupId/items/:itemId`, `POST /api/groups/:groupId/preview`, `POST /api/groups/:groupId/checkout`, and `POST /api/groups/:groupId/close`.
-- **Group-Wide Safety Policy**: Computes the **strictest diet** (`jain > veg > eggetarian > nonveg`) and the **union of all member allergens** across every participant. Flags city mismatches, owner/minimum budget thresholds, `>₹2,000` high-value acknowledgement, closed restaurants, and prompt-injection descriptions (`R007`, etc.).
-- **Ownership & Replay Protection**: Uses 8-character unambiguous random join codes (normalizing raw codes or `?join=CODE` URLs). Only members can view a session; participants can edit/remove only items where `added_by_user_id === userId`. Only the group owner can preview, place, or close the group order. Any item, join, or member restriction change invalidates active confirmations, and `preview` / `checkout` share a full deterministic snapshot hash (`computeCartSnapshotHash`). Drizzle transactions lock session and confirmation rows with `.for('update')`.
-- **Read-Only AI Awareness**: `orchestrator.ts` attaches the active group session summary read-only into `AgentContext.activeGroupSummary`. No extra autonomous MCP checkout tools are exposed; both Gemini and Basic Mode direct users to `/groups` for mutations and owner checkout.
+## 6. Agent architecture
 
-## Key Design Trade-Offs
+The agent layer interprets natural-language requests and orchestrates structured operations.
 
-- **In-Process MCP Bridge vs External Hop**: Chat turns invoke `createTwiggyMcpServer` over `InMemoryTransport` to eliminate redundant loopback latency while preserving identical tool contracts and Zod schemas as the remote `/mcp` Streamable HTTP endpoint.
-- **Stateless Gemini Interactions (`store: false`)**: Replaying bounded turn steps avoids server-side opaque session drift and ensures the PostgreSQL conversation log remains the single source of truth.
-- **Tightening-Only Conversational Constraints**: Users can narrow searches or declare temporary allergies in chat, but relaxing profile diet/allergens requires updating the authenticated Profile explicitly.
-- **Deterministic Fallback (`BasicModeProvider`)**: Ensures core ordering, safety, and evaluation reliability even when the LLM API key is missing, rate-limited, or timing out—trading some linguistic fluency for predictable uptime.
-- **In-Memory Weather Cache**: Avoids unnecessary external Open-Meteo requests within a 15-minute TTL per city coordinate pair without adding a Redis dependency or database table.
-- **Dedicated Group Tables + REST Polling**: Group ordering uses 4 dedicated normalized tables and 10-second foreground polling inside `GroupOrderView.tsx`, avoiding WebSocket infrastructure complexity while keeping owner/participant permissions, transactional locking, and `orders` integration strictly atomic.
+Important modules include:
+
+| Module | Responsibility |
+|---|---|
+| `types.ts` | Shared agent contracts and tool types |
+| `intentExtractor.ts` | Intent and constraint extraction |
+| `mcpClientBridge.ts` | Internal MCP client bridge |
+| `geminiProvider.ts` | Gemini Interactions API integration |
+| `basicModeProvider.ts` | Deterministic fallback provider |
+| `providerFactory.ts` | Provider selection |
+| `orchestrator.ts` | Agent execution and SSE orchestration |
+| `contextualRecommendations.ts` | Meal-period and weather context |
+
+### Intent extraction
+
+The extraction layer converts natural-language requests into structured information such as city, cuisine, dish, restaurant, diet, allergens, budget, ETA, language and clarification requirements. English, Hindi and Hinglish are supported.
+
+### Constraint handling
+
+Hard safety constraints and soft preferences are maintained separately. A saved peanut restriction cannot be removed by an ambiguous request; a Jain profile cannot be overridden by an inferred soft preference. The constraint model is designed to be tightening-only.
+
+### Context enrichment
+
+The contextual recommendation module derives the local IST meal period and can request weather context from Open-Meteo. Weather retrieval uses bounded timeouts and a per-city cache. If the provider is unavailable, weather is treated as unavailable rather than fabricated.
+
+### Provider selection
+
+The provider factory selects the configured provider. The primary provider uses Gemini through `@google/genai` and the Interactions API, with streaming enabled and `store: false`. The fallback is BasicModeProvider, which handles supported requests deterministically and uses the same MCP-backed commerce infrastructure.
+
+Provider failures and timeouts are handled by the orchestrator. An uncertain mutating operation must not be blindly replayed.
+
+## 7. MCP architecture
+
+Remote endpoint:
+
+`https://twiggie-genie-4v58.onrender.com/mcp`
+
+The MCP server uses the official TypeScript MCP SDK and Streamable HTTP transport. The application exposes eight structured tools for the food-commerce workflow.
+
+The internal agent connects through an in-process MCP client bridge using the SDK client and in-memory transport. This avoids maintaining a separate internal implementation of the same tools.
+
+### Tool execution path
+
+```text
+Gemini / Basic Mode
+        |
+        v
+Agent Tool Request
+        |
+        v
+MCP Client Bridge
+        |
+        v
+MCP Server
+        |
+        v
+Schema Validation
+        |
+        v
+Authenticated User Context
+        |
+        v
+Deterministic Policy Checks
+        |
+        v
+Commerce Service
+        |
+        v
+Structured Tool Result
+```
+
+The bridge derives user identity from the authenticated session, does not trust model-supplied user IDs, strips forbidden fields, enforces trusted constraints, sanitizes user-facing traces and blocks autonomous order placement.
+
+## 8. SSE streaming
+
+Chat streaming uses `POST /api/chat/stream`.
+
+The backend authenticates the request, resolves the user's conversation and starts agent orchestration. The orchestrator emits typed events, including:
+
+- `conversation`
+- `tool_start`
+- `tool_result`
+- `text_delta`
+- `clarification`
+- `done`
+
+This supports incremental response rendering and visible tool activity while the assistant is still generating a response.
+
+## 9. Authentication and user isolation
+
+User identity is established by the verified session, not by an LLM tool argument.
+
+Security properties include password hashing with `bcryptjs`, opaque session tokens, SHA-256 token hashes in the database, session expiry/revocation, authenticated protected routes and ownership checks on commerce and conversation resources.
+
+A composite foreign key on conversation messages enforces the relationship between conversation ownership and message ownership, providing a database-level protection against cross-user message association.
+
+## 10. Deterministic order safety
+
+Order placement uses a preview-and-confirmation model.
+
+```text
+User Cart
+    |
+    v
+Policy Validation
+    |
+    v
+Order Preview
+    |
+    v
+Safety Receipt
+    |
+    v
+Single-use Confirmation ID
+    |
+    v
+Explicit User Confirmation
+    |
+    v
+Backend Revalidation
+    |
+    v
+Order Creation
+```
+
+The preview records the relevant cart snapshot and a corresponding hash. Confirmation is short-lived, single-use, bound to the previewed cart state, invalidated when the cart changes and rejected when replayed.
+
+Qualifying high-value orders require elevated acknowledgement. The LLM cannot bypass this flow by requesting an autonomous order-placement operation.
+
+## 11. Group ordering architecture
+
+Group ordering supports shared sessions while preserving participant ownership.
+
+Core concepts include group owner, participants, join code, shared session, participant-attributed items, group policy and owner-controlled checkout.
+
+The group policy combines the strictest participant diet and the union of participant allergen restrictions. A participant may contribute items but cannot gain authority over another participant's items. The owner controls final preview and checkout.
+
+The implementation includes group routes, storage and policy modules, UI and automated tests. Group ordering has also been exercised across separate owner and participant sessions, verifying the shared-session workflow and participant-attributed item handling.
+
+## 12. Database architecture
+
+Twiggy Genie uses PostgreSQL hosted on Neon and managed through Drizzle ORM. The documented schema contains 19 normalized tables.
+
+The schema covers:
+
+- Restaurant and dish catalog.
+- Users, credentials, sessions and profiles.
+- Carts and cart items.
+- Order previews and confirmations.
+- Orders, order items and status history.
+- Conversations and chat messages.
+- User preference memories.
+- Group sessions, members, items and confirmations.
+
+Migrations are maintained under `database/migrations/`. The group-ordering migration is documented as `0005_group_ordering.sql`.
+
+## 13. Dataset architecture
+
+The canonical dataset contains 120 restaurants, 3,000 dishes and 40 evaluation intents.
+
+Validation checks include JSON/CSV parity, restaurant-to-dish relationships, required fields, record integrity and suspicious catalog content. Eight suspicious restaurant descriptions are flagged and quarantined. The recorded dataset audit reported zero hard validation errors and 100% JSON/CSV parity.
+
+## 14. Voice architecture
+
+Voice input uses the browser Web Speech API with `en-IN` and `hi-IN` recognition configurations. Recognized speech becomes text and enters the ordinary chat flow. Optional speech output uses browser `speechSynthesis`.
+
+Voice does not introduce a separate order-execution path. All requests remain subject to the same backend policy and confirmation requirements.
+
+## 15. Failure handling
+
+| Failure | Handling |
+|---|---|
+| Gemini unavailable | Basic Mode fallback |
+| Missing Gemini API key | Basic Mode |
+| Provider timeout | Controlled fallback |
+| Invalid tool arguments | Schema validation failure |
+| Policy violation | Backend rejection |
+| Expired confirmation | Confirmation rejected |
+| Replayed confirmation | Replay rejected |
+| Unavailable weather | Weather context unavailable |
+| Unsupported or ambiguous request | Clarification or safe fallback |
+
+An uncertain mutating operation is not automatically replayed because doing so could create duplicate side effects.
+
+## 16. Important API surfaces
+
+| Route family | Responsibility |
+|---|---|
+| `/api/auth/*` | Authentication |
+| `/api/profile*` | User profile |
+| `/api/restaurants*` | Restaurant discovery |
+| `/api/cart*` | Cart management |
+| `/api/orders*` | Order preview, placement and lifecycle |
+| `/api/groups*` | Group ordering |
+| `/api/chat/stream` | SSE chat |
+| `/api/conversations*` | Conversation management |
+| `/api/memories*` | Soft preference memory |
+| `/api/context` | Contextual recommendation information |
+| `/api/eval/token` | Isolated evaluation identity |
+| `/mcp` | Remote Streamable HTTP MCP endpoint |
+
+The exact route schemas and validation rules are defined in source code.
+
+## 17. Architectural trade-offs
+
+### Deterministic rules instead of prompt-only safety
+
+A model instruction is not an adequate enforcement boundary for allergies, ownership or order confirmation. The policy engine remains authoritative.
+
+### Shared MCP infrastructure
+
+Internal agent execution and remote MCP access use the same server implementation, reducing divergence between internal and external tool behaviour.
+
+### Basic Mode instead of a dead-end fallback
+
+The fallback provider preserves supported conversational and commerce workflows when Gemini is unavailable.
+
+### Explicit confirmation instead of autonomous checkout
+
+The confirmation step adds friction but prevents the agent from silently executing a transaction.
+
+### Soft memory separated from hard policy
+
+Personalization improves relevance, but remembered preferences cannot weaken explicit safety restrictions.
+
+## 18. Verification boundaries
+
+The following distinctions matter when interpreting test evidence:
+
+- Unit and integration tests provide repeatable coverage but do not prove every possible deployed scenario.
+- The MCP server test suite validates the registered tools, schemas and invocation behaviour; the internal agent and remote endpoint share the same server implementation.
+- A mocked browser voice test does not prove every browser supports speech recognition.
+- Basic Mode evaluation and hybrid live evaluation are reported as separate results.
+- A simulated order is not a real payment or restaurant delivery.
+
+City compatibility is checked against the canonical dataset before checkout, and group ordering has been exercised across separate participant sessions. The current verification status is maintained in `TEST_RESULTS.md` and `CURRENT_PHASE.md`.
+
+---
+
+**Core architectural guarantee:** AI is responsible for understanding. The deterministic backend is responsible for enforcement. The user remains responsible for authorization.
