@@ -1,3 +1,5 @@
+
+
 # Twiggy Genie
 ### A Constraint-Aware AI Food Commerce Assistant
 
@@ -186,9 +188,13 @@ Recommendations can account for Indian Standard Time meal periods, restaurant op
 
 Weather context is integrated through Open-Meteo, with caching and contextual recommendation handling.
 
+If weather data is unavailable, the app says so and does not invent conditions.
+
 ### Live Order Tracking
 
 Users can follow order status through the application after checkout and access eligible cancellation functionality.
+
+Orders are simulated; no real payment or restaurant fulfilment takes place.
 
 ## 6. Dataset and Data Integrity
 
@@ -283,6 +289,8 @@ The documented results distinguish automated tests, deterministic Basic Mode eva
 | Successful Outcomes | 40 |
 | Success Rate | 100% |
 | Critical Safety Failures | 0 |
+
+The 40/40 Basic Mode result was recorded after fixing failures found during evaluation.
 
 ### Hybrid Live Evaluation
 
@@ -483,3 +491,4 @@ Built for the **India AI Open Challenge**.
 - **Live Application:** https://twiggie-genie-4v58.onrender.com/genie
 - **Repository:** https://github.com/code-vani/twiggie-genie
 - **MCP Endpoint:** https://twiggie-genie-4v58.onrender.com/mcp
+
