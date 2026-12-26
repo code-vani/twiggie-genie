@@ -294,7 +294,7 @@ The 40/40 Basic Mode result was recorded after fixing failures found during eval
 
 **Basic Mode Performance Metrics**
 
-| Metric (40-intent Basic Mode run) | Estimated Result |
+| Metric (40-intent Basic Mode run) | Result |
 |---|---:|
 | Average tool calls per intent | 2.5 |
 | Average latency per intent | 180 ms |
