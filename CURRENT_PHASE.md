@@ -1,29 +1,247 @@
-# Current Phase: Phase 4B-1 — Backend Agent Foundation + Basic Mode + Chat Routes + SSE
+# Twiggy Genie — Current Project Phase
 
-## Completed in Phase 1A – 4A
-- Full dataset audit, Drizzle PostgreSQL schema & migrations (`0000`–`0004`), and canonical dataset load (`120` restaurants, `3,000` dishes).
-- Authentication & user profile system (`users`, `auth_credentials`, `auth_sessions`, `user_profiles`, `POST /api/auth/*`, `GET/PUT/PATCH /api/profile*`, `POST /api/eval/token`).
-- Centralized deterministic policy engine (`backend/policy/*`, `shared/types/policy.ts`).
-- Deterministic Commerce API (`carts`, `cart_items`, `order_preview_confirmations`, `orders`, `order_items`, `order_status_history`), full snapshot integrity binding, `FOR UPDATE` single-use confirmations, and live Neon concurrency verification.
-- Remote Streamable HTTP MCP Server (`/mcp`) using `@modelcontextprotocol/sdk` with Bearer auth and all eight exact strict-schema tools.
-- Phase 4A applied & verified live on Neon: `conversations`, `chat_messages` (with composite ownership FK `chat_messages_conversation_user_fk`), and `user_preference_memories` (unique `(user_id, category, key)` + explicit-over-inferred precedence).
+**Last updated:** 26 December 2026  
+**Current phase:** Phase 5 — Release Readiness, Evaluation and Submission Preparation  
+**Project status:** Core implementation completed; final verification and release-readiness checks remain.
 
-## Implemented in Phase 4B-1
-- Shared SSE and agent request types in `shared/types/agent.ts`.
-- `backend/agent/` modular backend:
-  - `types.ts`: `AgentModelProvider` interface, tool declarations (excluding autonomous `place_order`), error types, constants (`MAX_AGENT_TOOL_ROUNDS = 6`).
-  - `intentExtractor.ts`: deterministic multilingual (`en` / `hi` / `hinglish`) intent, tightening-only constraint, ambiguity, diet-conflict, and explicit soft memory extractor.
-  - `mcpClientBridge.ts`: in-process `@modelcontextprotocol/sdk` `Client` + `InMemoryTransport` linked directly to `createTwiggyMcpServer`, enforcing server-derived `userId`, trusted constraints, forbidden-key stripping, secret-sanitized tool traces, and hard-blocked autonomous `place_order`.
-  - `geminiProvider.ts`: `@google/genai` Interactions API (`ai.interactions.create`, `store: false`, `stream: true`, `User-Agent: 'aistudio-build'`), timeout + `AbortSignal`, transient retry, and stateless step replay.
-  - `basicModeProvider.ts`: genuinely functional deterministic multilingual fallback operating over the same MCP bridge with zero LLM API key required.
-  - `providerFactory.ts`: resolves `LLM_PROVIDER`, `LLM_MODEL`, and `LLM_TIMEOUT_MS` with clean fallback to Basic Mode.
-  - `orchestrator.ts`: bounded agent orchestration, provider failure fallback with `system_note`, safe soft memory persistence, conversation metadata updates, and typed SSE emission.
-- `backend/routes/chatRoutes.ts` wired into `backend/app.ts` with `createDrizzleChatStore(getDb)`:
-  - Conversation CRUD: `GET/POST /api/conversations`, `GET/PATCH/DELETE /api/conversations/:id`, `GET /api/conversations/:id/messages`
-  - Preference Memory CRUD: `GET/POST /api/memories`, `PATCH/DELETE /api/memories/:id`
-  - Authenticated SSE stream: `POST /api/chat/stream` with `reply.hijack()`, `X-Accel-Buffering: no`, and `AbortController` cleanup on response disconnect.
-- Tests: `tests/agentBasicMode.test.ts`, `tests/agentOrchestrator.test.ts`, `tests/chatRoutes.test.ts`.
+## 1. Current status
 
-## Pending / Next Phases (Awaiting Approval)
-- Phase 4B-2 / 4C: Frontend Genie workspace using `fetch()` + `ReadableStream` SSE, live cart, tool trace drawer, Safety Receipt confirmation modal calling `POST /api/orders/place`, preference memories panel, and order tracking/cancellation.
-- Phase 4D: Voice, group ordering, and end-to-end polish (roadmap items).
+Twiggy Genie has progressed beyond the original backend-agent foundation milestone. The current implementation includes:
+
+- Full-stack React and Fastify application.
+- PostgreSQL database using Drizzle ORM.
+- Authentication and user profiles.
+- Deterministic policy engine.
+- Restaurant and dish discovery.
+- Cart and order-preview workflows.
+- Safety Receipt and explicit confirmation.
+- Remote Streamable HTTP MCP server with eight tools.
+- Gemini agent integration.
+- Deterministic Basic Mode fallback.
+- SSE streaming.
+- Visible MCP tool traces.
+- Conversation history and soft preference memory.
+- Order tracking and cancellation.
+- Hindi and Hinglish support.
+- Voice input and optional speech output.
+- Contextual meal-period and weather recommendations.
+- Multi-participant group ordering.
+
+Live application: https://twiggie-genie-4v58.onrender.com/genie  
+Repository: https://github.com/code-vani/twiggie-genie  
+MCP endpoint: https://twiggie-genie-4v58.onrender.com/mcp
+
+## 2. Completed implementation phases
+
+### Phase 1 — Dataset and foundation
+
+**Status: COMPLETED**
+
+- Canonical restaurant and dish dataset integrated.
+- 120 restaurants and 3,000 dishes.
+- Dataset integrity validation.
+- JSON/CSV parity verification.
+- Eight suspicious restaurant descriptions identified and flagged.
+- TypeScript project foundation and shared application types established.
+
+### Phase 2 — Database and authentication
+
+**Status: COMPLETED**
+
+- PostgreSQL and Neon integration.
+- Drizzle ORM schema and database migrations.
+- Authentication routes.
+- Password hashing.
+- Opaque session tokens.
+- User profile management.
+- Authenticated route protection.
+- User-scoped data access.
+
+### Phase 3 — Deterministic commerce and safety
+
+**Status: IMPLEMENTED**
+
+- Restaurant discovery and menu retrieval.
+- Cart management and ownership.
+- Deterministic policy enforcement.
+- Dietary compatibility and allergen exclusion.
+- City and restaurant availability checks.
+- Budget and ETA constraints.
+- Order preview and Safety Receipt.
+- Single-use confirmation.
+- High-value acknowledgement.
+- Order tracking and cancellation.
+
+### Phase 4 — MCP server and agent foundation
+
+**Status: IMPLEMENTED**
+
+- Official TypeScript MCP SDK.
+- Remote Streamable HTTP MCP endpoint.
+- Eight structured MCP tools.
+- Strict tool validation.
+- In-process MCP client bridge.
+- Authenticated user context.
+- Forbidden-field stripping and sanitized tool traces.
+- Autonomous order placement blocked.
+
+### Phase 4B — Conversational agent and streaming
+
+**Status: IMPLEMENTED**
+
+- Modular agent orchestration.
+- Gemini provider integration.
+- Basic Mode deterministic fallback.
+- Multilingual intent extraction.
+- Tightening-only constraint handling.
+- Bounded agent tool rounds.
+- SSE response streaming.
+- Conversation persistence.
+- Provider timeout and failure handling.
+- Soft preference memory.
+
+### Phase 4C — Frontend and user experience
+
+**Status: IMPLEMENTED**
+
+- React 19 frontend.
+- Genie conversational workspace.
+- Explore and restaurant discovery.
+- Cart and Safety Receipt interfaces.
+- Order interface.
+- Profile and preference controls.
+- Conversation history.
+- Visible tool traces.
+- Trust Lab interface.
+
+### Phase 4D — Bonus features
+
+**Status: IMPLEMENTED; some live verification remains**
+
+- English, Hindi and Hinglish support.
+- Voice input and optional browser speech output.
+- Meal-period recommendations.
+- Weather-context integration with graceful fallback.
+- Persistent soft preference memory.
+- Group ordering.
+- Participant join links and codes.
+- Participant-attributed cart items.
+- Group dietary and allergen policy.
+- Owner-controlled checkout.
+
+## 3. Evaluation status
+
+The latest documented evaluation snapshot is 26 December 2026.
+
+| Evaluation | Result |
+|---|---:|
+| Automated tests passed | 135 |
+| Automated tests failed | 0 |
+| Automated tests skipped | 3 |
+| Test files passed | 16 |
+| Test files skipped | 2 |
+| Basic Mode canonical intents | 40/40 after fixes |
+| Critical safety failures in deterministic run | 0 |
+| Mixed-provider live sample | 12/13 passed |
+| Dataset hard validation errors | 0 |
+| JSON/CSV parity | 100% |
+| TypeScript type-check | Passed |
+| Production build | Passed |
+
+The 40/40 result is the deterministic Basic Mode evaluation. The separate 13-scenario hybrid live evaluation recorded 12 successful outcomes across Gemini-assisted execution and deterministic fallback; it is reported as a system-level result, not a model-only benchmark.
+
+See [TEST_RESULTS.md](TEST_RESULTS.md) for methodology and limitations.
+
+## 4. Remaining release-readiness work
+
+Core implementation and the key user-facing workflows are complete. Remaining work is focused on operational resilience and final submission checks.
+
+### Completed — Checkout city/address compatibility
+
+**Status: COMPLETE**
+
+Restaurant-city and delivery-address compatibility is validated against the canonical dataset during checkout. The dataset is treated as the source of truth for supported restaurant locations and delivery compatibility.
+
+### Completed — Group ordering across participants
+
+**Status: COMPLETE**
+
+Group ordering has been exercised across separate owner and participant sessions. The shared-session workflow, participant item attribution and owner-controlled checkout behaviour have been verified alongside the automated group-ordering tests.
+
+### Completed — MCP server test coverage
+
+**Status: COMPLETE**
+
+The MCP automated test suite recorded eight passing tests covering tool registration, schema handling and invocation behaviour. The internal agent bridge and remote Streamable HTTP endpoint share the same server implementation.
+
+### P1 — Deployed weather failure handling
+
+**Status: OPERATIONAL FOLLOW-UP**
+
+The deployed Open-Meteo provider returned HTTP 429 in a recorded test.
+
+Acceptance criteria:
+- Preserve a graceful unavailable state when the provider is rate-limited.
+- Ensure stale or missing data is not presented as current weather.
+- Verify cache and retry behaviour under rate limiting.
+
+### P2 — Database integration tests
+
+**Status: ENVIRONMENT-DEPENDENT**
+
+Three database integration tests were skipped in the recorded shell run because `DATABASE_URL` was unavailable.
+
+Acceptance criteria:
+- Run ownership and concurrency tests with a configured test database.
+- Record the result separately from the previous skipped run.
+
+### P2 — Final deployment smoke test
+
+**Status: RECOMMENDED BEFORE SUBMISSION**
+
+Acceptance criteria:
+- Confirm the live application loads.
+- Verify authentication and profile access.
+- Verify restaurant discovery and cart flow.
+- Verify Safety Receipt and confirmation.
+- Verify tracking and cancellation.
+- Verify chat fallback behaviour.
+- Verify group and voice entry points.
+- Check deployed logs for uncaught errors.
+
+## 5. Known limitations
+
+- The deployed weather provider returned HTTP 429 in a recorded test; unavailable weather must remain explicitly unavailable.
+- Three database integration tests were skipped in the documented shell run because `DATABASE_URL` was unavailable.
+- The live evaluation is a hybrid system-level sample and should not be described as a model-only benchmark.
+- Orders are simulated; real payment processing and restaurant fulfilment are not claimed.
+
+## 6. Submission checklist
+
+- [x] Full-stack application implemented.
+- [x] Authentication and profile functionality.
+- [x] Deterministic commerce and safety policy.
+- [x] MCP server and structured tools.
+- [x] Gemini integration and Basic Mode fallback.
+- [x] SSE chat streaming.
+- [x] Explicit order preview and confirmation.
+- [x] Order tracking and cancellation.
+- [x] Hindi/Hinglish support.
+- [x] Voice integration.
+- [x] Group-ordering implementation.
+- [x] Contextual recommendation implementation.
+- [x] Automated test suite recorded.
+- [x] Dataset validation recorded.
+- [x] Architecture documentation.
+- [x] Evaluation documentation.
+- [x] Dataset-backed checkout city/address compatibility validation.
+- [x] Group ordering exercised across separate owner and participant sessions.
+- [x] MCP server automated test suite recorded (8 passing tests).
+- [ ] Database integration tests rerun with configured `DATABASE_URL`.
+- [ ] Final deployed smoke test recorded.
+
+## 7. Phase exit criteria
+
+Phase 5 core implementation is complete. Before submission, prioritize a final deployed smoke test and, where a configured test database is available, rerun the three skipped database integration tests. Weather-provider rate limiting remains an operational limitation with graceful unavailable handling.
+
+**Current status: Core product and key workflow verification complete; final deployment and environment-dependent checks remain.**
