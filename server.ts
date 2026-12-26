@@ -44,7 +44,9 @@ export async function createIntegratedServer() {
         requestPath === '/health' ||
         requestPath.startsWith('/health/') ||
         requestPath === '/api' ||
-        requestPath.startsWith('/api/')
+        requestPath.startsWith('/api/') ||
+        requestPath === '/mcp' ||
+        requestPath.startsWith('/mcp/')
       ) {
         next();
         return;
@@ -70,7 +72,9 @@ export async function createIntegratedServer() {
           requestPath === '/health' ||
           requestPath.startsWith('/health/') ||
           requestPath === '/api' ||
-          requestPath.startsWith('/api/')
+          requestPath.startsWith('/api/') ||
+          requestPath === '/mcp' ||
+          requestPath.startsWith('/mcp/')
         ) {
           return reply.code(404).send({ error: 'Not found' });
         }
