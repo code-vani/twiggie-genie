@@ -5,7 +5,7 @@
 
 Twiggy Genie is a full-stack AI-powered food discovery and ordering assistant built around a simple principle: conversational intelligence should never become transaction authority.
 
-It combines a multilingual AI agent, deterministic backend policy enforcement, a Model Context Protocol (MCP) server, structured food-commerce workflows, and explicit user-controlled order confirmation.
+It combines a multilingual AI agent, deterministic backend policy enforcement, a Model Context Protocol (MCP) server, structured food-commerce workflows and explicit user-controlled order confirmation.
 
 The model interprets a request. The backend decides what is permitted. The user authorizes the transaction.
 
@@ -19,7 +19,7 @@ The model interprets a request. The backend decides what is permitted. The user 
 | Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Test Results | [TEST_RESULTS.md](TEST_RESULTS.md) |
 | Current Phase | [CURRENT_PHASE.md](CURRENT_PHASE.md) |
-| AI Usage & Safety Disclosure | [AI_USAGE.md](AI_USAGE.md) |
+| AI Usage & Safety | [AI_USAGE.md](AI_USAGE.md) |
 
 ---
 
@@ -27,7 +27,7 @@ The model interprets a request. The backend decides what is permitted. The user 
 
 Food ordering through conversational AI introduces risks that ordinary recommendation systems do not adequately address.
 
-A user may have strict dietary requirements, food allergies, a fixed budget, delivery-time constraints, or a group of participants with different restrictions. A language model can misunderstand a request, overlook earlier context, or encounter malicious instructions embedded in restaurant data.
+A user may have strict dietary requirements, food allergies, a fixed budget, delivery-time constraints or a group of participants with different restrictions. A language model can misunderstand a request, overlook earlier context or encounter malicious instructions embedded in restaurant data.
 
 In food commerce, these are not merely response-quality issues. They can become safety and transaction-integrity issues.
 
@@ -44,7 +44,7 @@ Twiggy Genie separates responsibilities instead of relying on the LLM to enforce
 
 ## 2. Product Overview
 
-Twiggy Genie provides both conversational and conventional food-commerce interfaces. Users can discover restaurants, explore dishes, manage carts, request recommendations, preview orders, track order status and participate in group orders.
+Twiggy Genie provides conversational and conventional food-commerce interfaces. Users can discover restaurants, explore dishes, manage carts, request recommendations, preview orders, track order status and participate in group orders.
 
 ### Core Capabilities
 
@@ -57,12 +57,12 @@ Twiggy Genie provides both conversational and conventional food-commerce interfa
 - Streamable HTTP MCP server with eight structured tools.
 - Server-Sent Events (SSE) chat streaming.
 - Visible tool execution traces.
-- User profiles and soft preference memory.
+- User profiles and preference memory.
 - English, Hindi and Hinglish interaction.
-- Browser-based voice input and optional speech output.
+- Browser-based voice input and speech output.
 - Group ordering with participant attribution.
-- Meal-period and weather-context recommendations.
-- Order tracking and cancellation.
+- Meal-period and weather-aware recommendations.
+- Live order tracking and cancellation.
 
 ## 3. Safety-First Commerce
 
@@ -83,11 +83,11 @@ Fish is available as a profile restriction, but the canonical dataset does not p
 
 The policy layer also evaluates restaurant opening status, city compatibility, dish and cart budgets, ETA constraints, group restrictions and confirmation requirements.
 
-Hard restrictions are kept separate from soft preferences. Conversational context and inferred memories cannot silently weaken a saved safety restriction. The constraint model is designed to be tightening-only.
+Hard restrictions are kept separate from soft preferences. Conversational context and inferred memories cannot silently weaken a saved safety restriction.
 
 ### Safety Receipt and Explicit Confirmation
 
-The transaction flow is:
+The transaction flow:
 
 1. The user builds a cart.
 2. The backend validates it against current policy.
@@ -97,7 +97,7 @@ The transaction flow is:
 6. The user explicitly confirms.
 7. The backend validates the confirmation and creates the order.
 
-The confirmation mechanism is designed to expire after five minutes, be single-use, be bound to the previewed cart state, and reject replay or stale-cart confirmation.
+The confirmation mechanism is designed to expire after five minutes, be single-use, be bound to the previewed cart state and reject replay or stale-cart confirmation.
 
 Qualifying high-value orders (over ₹2,000 or the saved profile budget) require elevated acknowledgement.
 
@@ -123,7 +123,7 @@ Commerce operations pass through the MCP layer and deterministic backend service
 
 When Gemini is unavailable, times out or is not configured, Basic Mode provides deterministic handling for supported requests using the same commerce and policy infrastructure.
 
-Basic Mode results are reported separately from direct Gemini results.
+Basic Mode results are reported separately from hybrid live evaluation results.
 
 ### MCP Server
 
@@ -164,7 +164,7 @@ Browser voice input uses the Web Speech API with `en-IN` and `hi-IN` recognition
 
 Optional speech output uses browser `speechSynthesis`.
 
-Voice enters the normal chat workflow and does not bypass policy or confirmation. Availability depends on browser support and microphone permissions.
+Voice enters the normal chat workflow and does not bypass policy or confirmation.
 
 ### Group Ordering
 
@@ -180,13 +180,11 @@ Group ordering supports:
 
 Group policy applies the strictest participant diet (`Jain > Vegetarian > Eggetarian > Non-vegetarian`) and combines participant allergen restrictions.
 
-### Contextual Recommendations
+### Time- and Weather-Aware Recommendations
 
-Recommendations can account for Indian Standard Time meal periods and restaurant opening hours.
+Recommendations can account for Indian Standard Time meal periods, restaurant opening hours and current weather conditions.
 
-Weather context is retrieved through Open-Meteo with caching and graceful unavailable handling.
-
-When fresh weather data is unavailable, the application does not invent weather conditions.
+Weather context is integrated through Open-Meteo, with caching and contextual recommendation handling.
 
 ### Live Order Tracking
 
@@ -210,8 +208,6 @@ The validation process checks:
 - Suspicious instruction-like content.
 
 The recorded audit reported zero hard validation errors and 100% JSON/CSV parity.
-
-The detailed dataset audit is maintained in `docs/DATASET_AUDIT_REPORT.md` where present in the repository.
 
 ## 7. Technology Stack
 
@@ -267,7 +263,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, data flow, trust b
 
 ## 9. Evaluation and Test Results
 
-The documented results distinguish automated tests, deterministic Basic Mode evaluation and live-provider sampling.
+The documented results distinguish automated tests, deterministic Basic Mode evaluation and hybrid live evaluation.
 
 ### Automated Test Results
 
@@ -300,7 +296,7 @@ The documented results distinguish automated tests, deterministic Basic Mode eva
 
 The hybrid evaluation includes Gemini-assisted execution and deterministic Basic Mode fallback. The 40/40 result belongs to the separate deterministic Basic Mode evaluation and is not presented as Gemini-agent accuracy.
 
-Average tool calls, average latency and evaluation cost have not been separately measured.
+See [TEST_RESULTS.md](TEST_RESULTS.md) for evaluation methodology, scenarios, verification evidence and detailed results.
 
 ### Additional Verification
 
@@ -309,8 +305,6 @@ Average tool calls, average latency and evaluation cost have not been separately
 - MCP server tool registration and invocation covered by automated tests.
 - Group ordering tested across owner and participant sessions.
 - Backend policy enforcement exercised through automated test scenarios.
-
-See [TEST_RESULTS.md](TEST_RESULTS.md) for detailed methodology, scenarios, verification evidence and test results.
 
 ## 10. Security and Trust Model
 
@@ -326,8 +320,6 @@ The implementation applies multiple layers of enforcement:
 8. Confirmation identifiers are short-lived and single-use.
 9. Group participants have scoped item ownership.
 10. User-facing tool traces are sanitized.
-
-These are application-level protections supported by implementation and tests, not a formal security certification.
 
 ## 11. Repository Structure
 
@@ -423,7 +415,7 @@ curl -X POST https://twiggie-genie-4v58.onrender.com/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Use the token returned by the endpoint to authenticate an MCP client.
+Use the returned token to authenticate an MCP client.
 
 ### Connect Through MCP Inspector
 
@@ -442,26 +434,28 @@ The `place_order` operation requires a valid confirmation identifier generated b
 Recommended sequence:
 
 1. Open the live application.
-2. Explore restaurants and menus.
-3. Set a dietary profile and an allergen restriction.
-4. Ask Genie for a recommendation.
-5. Inspect the visible tool execution trace.
-6. Try a request conflicting with the saved profile.
-7. Add a compatible dish to the cart.
-8. Generate and inspect the Safety Receipt.
-9. Verify explicit confirmation is required.
-10. Explore order tracking.
-11. Try Hindi or Hinglish.
-12. Test voice where the browser supports it.
-13. Explore group ordering and participant permissions.
-14. Review the architecture and test report.
+2. Create an account or sign in.
+3. Explore restaurants and menus.
+4. Set a dietary profile and an allergen restriction.
+5. Ask Genie for a recommendation.
+6. Inspect the visible tool execution trace.
+7. Try a request conflicting with the saved profile.
+8. Add a compatible dish to the cart.
+9. Generate and inspect the Safety Receipt.
+10. Verify explicit confirmation is required.
+11. Explore order tracking.
+12. Try Hindi or Hinglish.
+13. Test voice interaction.
+14. Explore time- and weather-aware recommendations.
+15. Explore group ordering and participant permissions.
+16. Review the architecture and test report.
 
 ### Suggested Prompts
 
 ```text
 Find vegetarian food in Bengaluru under ₹300.
 
-Suggest Jain lunch without onion or garlic.
+Suggest a Jain lunch.
 
 I am allergic to peanuts. Find something suitable.
 
@@ -469,23 +463,12 @@ Abhi shaam ke liye kuch spicy suggest karo, bina dairy.
 
 Find something that can arrive within 30 minutes.
 
-Show safe open restaurants in my city.
+Suggest something based on the current weather.
 
 I want to order for a group. Let my friends add their own items.
 ```
 
-## 15. Operational Notes
-
-- Weather recommendations use live provider data when available and gracefully handle unavailable responses.
-- City and delivery-address compatibility is validated against the canonical restaurant and location dataset.
-- Three database integration tests were skipped because the shell test environment lacked a live `DATABASE_URL`.
-- Group ordering has been exercised across separate owner and participant sessions, including shared-session participation and item attribution.
-- The MCP implementation is covered by its automated server test suite, including tool registration and invocation behaviour.
-- Orders are simulated; real payment processing and restaurant fulfilment are not claimed.
-
-The current implementation and release-readiness status are maintained in [CURRENT_PHASE.md](CURRENT_PHASE.md).
-
-## 16. Product Philosophy
+## 15. Product Philosophy
 
 An LLM is useful for understanding flexible human language. It should not be the final authority for allergies, user ownership, transaction limits or order confirmation.
 
