@@ -4,37 +4,56 @@
 
 | Service / Capability | Role | Where Configured |
 | --- | --- | --- |
-| **Google Gemini (`gemini-3.5-flash-lite`)** | Primary natural-language understanding, multi-turn conversation, contextual food recommendations, clarification generation, and MCP tool-call selection via `@google/genai` Interactions API (`ai.interactions.create`, `stream: true`, `store: false`). | `backend/agent/geminiProvider.ts`, `backend/agent/providerFactory.ts` (`GEMINI_API_KEY`, `LLM_MODEL`) |
-| **Deterministic Basic Mode (No LLM)** | Rule-based English/Hindi/Hinglish intent extractor and response generator used automatically when `GEMINI_API_KEY` is unset, `LLM_PROVIDER=basic`, or Gemini is unavailable/rate-limited. | `backend/agent/intentExtractor.ts`, `backend/agent/basicModeProvider.ts` |
-| **Open-Meteo Weather API (Non-AI, free)** | Real-time weather data by city coordinates with 15-minute cache and graceful `unavailable` fallback (no API key). | `backend/agent/contextualRecommendations.ts` |
-| **Browser Web Speech API (Client-side)** | Optional speech-to-text (`SpeechRecognition` / `webkitSpeechRecognition`) and sanitized text-to-speech (`window.speechSynthesis`). No audio leaves the browser to custom backend storage. | `src/utils/voice.ts`, `src/components/GenieChatView.tsx` |
+| **Google Gemini** | Primary natural-language understanding, multi-turn conversation, contextual food recommendations, clarification generation, and agent tool selection through the Google GenAI Interactions API. Supports streaming responses and `store: false`. | `backend/agent/geminiProvider.ts`, `backend/agent/providerFactory.ts` (`GEMINI_API_KEY`, `LLM_MODEL`) |
+| **Deterministic Basic Mode (No LLM)** | Rule-based English, Hindi, and Hinglish intent extraction and response generation. Automatically provides a fallback when Basic Mode is configured, the Gemini API key is unavailable, or Gemini cannot be used. | `backend/agent/intentExtractor.ts`, `backend/agent/basicModeProvider.ts` |
+| **Open-Meteo Weather API (Non-AI)** | Retrieves weather information using city coordinates, with a 15-minute cache and graceful `unavailable` fallback when the service cannot provide data. No API key required. | `backend/agent/contextualRecommendations.ts` |
+| **Browser Web Speech API (Client-side)** | Optional speech-to-text using `SpeechRecognition` / `webkitSpeechRecognition` and text-to-speech using `window.speechSynthesis`. Audio is handled by browser APIs and is not stored in custom backend audio storage. | `src/utils/voice.ts`, `src/components/GenieChatView.tsx` |
 
-## Deterministic Policy Enforcement vs LLM Decisions
+**Model configuration:** The deployed model is controlled by `LLM_MODEL`. The exact model identifier depends on the deployment configuration.
 
-Twiggy Genie strictly separates probabilistic AI reasoning from deterministic safety enforcement:
+## Deterministic Policy Enforcement vs. LLM Decisions
 
-- **What the LLM controls**:
-  - Understanding user phrasing across English, Hindi, and Hinglish.
-  - Choosing which of the 7 read/cart/preview/tracking tools to invoke (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`, `cancel_order`).
-  - Explaining safe alternatives, contextual meal/weather fit, and clarifying ambiguous requests.
+Twiggy Genie separates probabilistic AI reasoning from deterministic backend safety enforcement.
 
-- **What the deterministic backend enforces (never delegated to the LLM)**:
-  - **Authentication & Isolation**: `user_id` is always injected from the verified Bearer session token, never from LLM arguments.
-  - **Dietary & Allergen Safety**: Every discovery query, menu annotation, cart mutation, and order preview validates `veg_type`, `jain_friendly`, and allergen exclusions in `backend/policy/`.
-  - **Restaurant Availability & City Scoping**: Closed restaurants (`is_open = false`) cannot receive cart items or orders; `open_hours` are checked deterministically before recommending dishes.
-  - **Budgets & ETA Limits**: Per-dish `maxPrice` and cart-wide `maxTotal` / `defaultBudget` / `maxEtaMinutes` are enforced server-side.
-  - **Prompt-Injection Defense**: 8 adversarial restaurant descriptions are flagged (`has_suspicious_content = true`), separated from system instructions, and treated strictly as untrusted data.
-  - **Order Placement Gate**: `place_order` is excluded from the LLM tool declarations and hard-blocked in `mcpClientBridge.ts` (`CONFIRMATION_REQUIRED`). Orders require a valid, single-use, unexpired `confirmation_id` from `preview_order` plus explicit user confirmation (`acknowledge: true` when above profile budget or `₹2,000`).
-  - **Group Ordering Safety**: Active group order summaries are supplied to Gemini and Basic Mode strictly read-only. No autonomous group checkout tool is exposed; join validation, participant attribution, item-ownership isolation, strictest-diet/union-allergen checks, confirmation invalidation, and owner-only checkout are enforced deterministically in `backend/commerce/groupPolicy.ts` and `backend/commerce/groupStore.ts`.
-  - **Soft Preference Memory**: Memories only influence ranking/suggestions and can never loosen saved profile safety rules.
+### What the LLM controls
+
+- Understanding user phrasing across English, Hindi, and Hinglish.
+- Selecting from the agent's declared read, cart, preview, and tracking tools, subject to backend validation.
+- Explaining safe alternatives, contextual meal suggestions, and clarifying ambiguous requests.
+
+### What the deterministic backend enforces
+
+- **Authentication and User Isolation:** Authenticated user identity is derived from the verified session or Bearer token, never trusted from LLM-supplied arguments.
+- **Dietary and Allergen Safety:** Discovery queries, menu annotations, cart mutations, and order previews apply saved dietary preferences and allergen exclusions through backend policy checks.
+- **Restaurant Availability and City Scoping:** Closed restaurants are blocked from cart and order flows. Restaurant availability and supported city/dataset constraints are checked deterministically.
+- **Address and Dataset Validation:** Restaurant and delivery-location compatibility is checked against the application's supported dataset and validation rules. Unsupported or mismatched locations must not silently be treated as valid matches.
+- **Budgets and ETA Limits:** Per-dish price limits and cart-level budget and ETA constraints are enforced server-side.
+- **Prompt-Injection Defense:** Eight flagged restaurant descriptions are treated as untrusted data and kept separate from system instructions.
+- **Order Placement Gate:** `place_order` is not exposed as an autonomous LLM action. Orders require a valid, single-use, unexpired confirmation token generated by the preview step, followed by explicit user confirmation. Additional acknowledgement applies when configured high-value or profile-budget conditions are triggered.
+- **Group-Order Safety:** Group summaries supplied to the AI are read-only. Join validation, participant attribution, item-ownership isolation, combined dietary and allergen checks, confirmation invalidation, and owner-controlled checkout are enforced by deterministic backend logic.
+- **Soft Preference Memory:** Preference memories may influence ranking and suggestions but cannot override or weaken saved profile safety rules.
 
 ## Privacy & Secret Hygiene
 
-- API keys (`GEMINI_API_KEY`) and database credentials (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`) remain strictly server-side.
+- Gemini API keys and database credentials remain server-side and are not included in frontend bundles.
 - Authorization headers and cookies are redacted from Fastify request logs.
-- Tool traces and persisted chat metadata strip sensitive keys and prevent raw credentials or internal overrides from leaking into prompts or responses.
-- Gemini Interactions API requests explicitly pass `store: false`.
+- Tool traces and persisted chat metadata are sanitized to prevent credentials and internal overrides from leaking into prompts or user-facing responses.
+- Gemini Interactions API requests are configured with `store: false` where the provider request is made.
+- Browser voice features use browser-provided speech APIs. The application does not maintain custom backend storage for raw voice recordings.
+
+## Verification & Evaluation Boundaries
+
+- **Automated Tests:** The recorded full test run completed with 135 passed, 0 failed, and 3 skipped across 16 test files.
+- **Type Safety and Build:** TypeScript checks and the production build completed successfully in the recorded verification run.
+- **MCP:** The MCP server exposes eight registered tools. Automated MCP tests cover tool registration and invocation behaviour.
+- **Group Ordering:** Owner and participant workflows have been verified, including participant isolation and owner-controlled checkout.
+- **Policy Enforcement:** Dietary restrictions, allergen exclusions, restaurant availability, city/dataset scoping, budget constraints, and order confirmation are enforced by deterministic backend policies.
+- **AI Evaluation:** A 13-scenario hybrid evaluation achieved 12 successful outcomes across Gemini-backed execution and deterministic Basic Mode execution. This result describes combined system behaviour, not 13 direct Gemini-only executions.
+- **Weather Availability:** Weather suggestions depend on the external Open-Meteo service. If the service is unavailable or rate-limited, the application reports weather data as unavailable rather than inventing conditions.
+- **Order Simulation:** The tested order workflow demonstrates the application's cart, preview, confirmation, and tracking lifecycle. It does not represent an actual restaurant order or payment transaction.
 
 ## AI-Assisted Development Disclosure
 
-Parts of Twiggy Genie's codebase, tests, UI components, and documentation were developed and refined with AI coding assistance, guided by iterative engineering specifications, automated Vitest verification, TypeScript static checks, live API verification, and manual code review. All business logic, policy invariants, dataset audit results, and evaluation outputs reported in this repository were executed and verified directly against the actual codebase.
+Parts of Twiggy Genie's codebase, tests, UI components, and documentation were developed and refined with AI coding assistance, guided by iterative engineering specifications, automated Vitest verification, TypeScript static checks, API testing, and manual code review.
+
+Business rules, policy invariants, dataset checks, and evaluation results reported in this repository are intended to reflect executed project behaviour and recorded test evidence. Claims should be interpreted within the verification boundaries described above.
