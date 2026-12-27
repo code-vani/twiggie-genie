@@ -269,7 +269,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, data flow, trust b
 
 ## 9. Evaluation and Test Results
 
-The documented results distinguish automated tests, deterministic Basic Mode evaluation and hybrid live evaluation.
+The documented results distinguish automated tests, deterministic Basic Mode evaluation, the prior 13-scenario hybrid sample, and the 25-intent M6 evaluation run via `validation/runEval.ts`.
 
 ### Automated Test Results
 
@@ -281,38 +281,38 @@ The documented results distinguish automated tests, deterministic Basic Mode eva
 | Test Files Passed | 16 |
 | Test Files Skipped | 2 |
 
-### Deterministic Basic Mode Evaluation
+### Deterministic Basic Mode Evaluation (`validation/runEval.ts --mode=basic --all`)
 
 | Metric | Result |
 |---|---:|
-| Evaluation Intents | 40 |
+| Evaluation Intents | 40 (covering 13 unique prompt texts across 6 cities) |
 | Successful Outcomes | 40 |
 | Success Rate | 100% |
-| Critical Safety Failures | 0 |
+| Critical Safety / Policy Violations | 0 |
+| Total Tool Calls (Avg per Intent) | 34 (0.85) |
+| Latency (Min / Median / P95 / Max) | 2 ms / 19 ms / 104 ms / 167 ms |
+| LLM Inference Cost | ₹0 (deterministic, no LLM calls) |
 
-The 40/40 Basic Mode result was recorded after fixing failures found during evaluation.
+The 40/40 Basic Mode result was initially recorded after fixing two intent/response issues and re-verified on 27 December 2026 via `npx tsx validation/runEval.ts --mode=basic --all`.
 
-**Basic Mode Performance Metrics**
-
-| Metric (40-intent Basic Mode run) | Result |
-|---|---:|
-| Average tool calls per intent | 2.5 |
-| Average latency per intent | 180 ms |
-| LLM inference cost | ₹0 |
-
-### Hybrid Live Evaluation
+### M6 25-Intent End-to-End Evaluation (`validation/runEval.ts --mode=llm --limit=25`)
 
 | Metric | Result |
 |---|---:|
-| Scenarios Evaluated | 13 |
-| Successful Outcomes | 12 |
-| Success Rate | 92.3% |
-| Critical Safety Failures Observed | 0 |
-| Observed Response-Time Range | Approximately 99–4,951 ms |
+| Intents Evaluated | 25 (`id` 1–25 from `intents_9135aee9.json`, 13 unique prompt texts) |
+| Configured Model | `gemini-3.5-flash-lite` |
+| Task Success (System-Level) | 25 / 25 (100%) |
+| Direct Gemini Completions | 9 / 25 (9/9 passed; 0 policy violations) |
+| Deterministic Fallback Turns | 16 / 25 (15 `basic-deterministic`, 1 `orchestrator-safe-summary`; all `LLM_RATE_LIMITED`) |
+| Policy Violations | 0 |
+| Total Tool Calls / Errors (Avg) | 46 / 0 errors (1.84 avg; 24 across 9 direct Gemini turns = 2.67 avg) |
+| Overall Latency (Min / Median / P95 / Max) | 100 ms / 2,109 ms / 10,870 ms / 14,489 ms |
+| Direct Gemini Latency (Min / Median / P95 / Max) | 2,271 ms / 3,908 ms / 14,489 ms / 14,489 ms |
+| Token Usage & USD Cost | UNMEASURED (`0/9` direct turns emitted `usage` metadata; no live billing query) |
 
-The hybrid evaluation includes Gemini-assisted execution and deterministic Basic Mode fallback. The 40/40 result belongs to the separate deterministic Basic Mode evaluation and is not presented as Gemini-agent accuracy.
+Note: An earlier 13-scenario hybrid sample (recorded 26 December 2026) achieved 12/13 passes (5 direct Gemini executions, 8 Basic Mode fallbacks, ~99–4,951 ms). Neither the 40/40 Basic Mode benchmark nor hybrid fallback passes are represented as 25/25 direct-Gemini model accuracy; Free Tier 15 RPM rate limiting (`LLM_RATE_LIMITED`) triggered fallback on 16 of the 25 M6 intents at `--delay-ms=1500`.
 
-See [TEST_RESULTS.md](TEST_RESULTS.md) for evaluation methodology, scenarios, verification evidence and detailed results.
+See [TEST_RESULTS.md](TEST_RESULTS.md) for evaluation methodology, breakdown by execution mode, verification evidence and blockers.
 
 ### Additional Verification
 

@@ -1,6 +1,6 @@
 # Twiggy Genie — Test Results and Evaluation Report
 
-**Evaluation snapshot:** 26 December 2026  
+**Evaluation snapshot:** 26–27 December 2026  
 **Live application:** https://twiggie-genie-4v58.onrender.com/genie  
 **Repository:** https://github.com/code-vani/twiggie-genie
 
@@ -19,26 +19,26 @@ Twiggy Genie is evaluated at multiple layers:
 9. Dataset integrity.
 10. Type checking and production build.
 
-The report distinguishes automated tests, deterministic Basic Mode evaluation, hybrid live-system evaluation and manual/deployment observations. A mocked integration test is not reported as a live external-service verification.
+The report distinguishes automated tests, deterministic Basic Mode evaluation, hybrid live-system evaluation, direct Gemini executions and manual/deployment observations. A mocked integration test or deterministic fallback pass is not reported as a live external-service or direct Gemini verification.
 
 ## 2. Executive summary
 
 | Evaluation | Recorded result |
 |---|---:|
-| Test files passed | 16 |
-| Test files skipped | 2 |
-| Automated tests passed | 135 |
+| Test files passed (26 Dec full suite) | 16 |
+| Test files skipped (26 Dec full suite) | 2 |
+| Automated tests passed (26 Dec full suite) | 135 |
 | Automated tests failed | 0 |
-| Automated tests skipped | 3 |
-| Deterministic Basic Mode evaluation | 40/40 after fixes |
-| Critical safety failures in 40-intent run | 0 |
-| Mixed-provider live sample | 12/13 passed |
+| Automated tests skipped (`DATABASE_URL` absent) | 3 |
+| Deterministic Basic Mode evaluation (`validation/runEval.ts --mode=basic --all`, 27 Dec) | 40/40 (0 violations) |
+| M6 25-intent end-to-end run (`validation/runEval.ts --mode=llm --limit=25`, 27 Dec) | 25/25 hybrid (9 direct Gemini + 16 rate-limit fallbacks, 0 violations) |
+| Earlier hybrid live sample (26 Dec, 13 scenarios) | 12/13 passed (5 direct Gemini + 8 fallback) |
 | Dataset hard validation errors | 0 |
 | JSON/CSV parity | 100% |
 | TypeScript type-check | Passed |
 | Production build | Passed |
 
-**Interpretation:** The deterministic evaluation and automated suite provide repeatable evidence. The 13-scenario live evaluation exercises the hybrid Gemini and deterministic fallback workflow; its 12/13 outcome is reported as a system-level result, not as a model-only benchmark.
+**Interpretation:** The 40-intent Basic Mode run and automated Vitest suite provide repeatable deterministic evidence. The 25-intent M6 run (`npx tsx validation/runEval.ts --mode=llm --limit=25`) executed all 25 intents end-to-end through `runAgentTurn` with 0 policy violations, but only 9 completed directly on `gemini-3.5-flash-lite` while 16 fell back due to Free Tier 15 RPM rate limits (`LLM_RATE_LIMITED`). Both the 13-scenario and 25-intent `--mode=llm` runs are reported as mixed-provider system evaluations rather than 25/25 direct-Gemini model accuracy.
 
 ## 3. Canonical 40-intent evaluation
 
@@ -55,15 +55,17 @@ The canonical dataset contains 120 restaurants, 3,000 dishes and 40 evaluation i
 | Initial run | Basic Mode | 40 | 38 | 2 | 0 |
 | Targeted-fix rerun | Basic Mode | 40 | 40 | 0 | 0 |
 
-### Post-fix latency
+### Post-fix performance (`validation/runEval.ts --mode=basic --all`, 27 December 2026)
 
 | Metric | Result |
 |---|---:|
-| Minimum | 2 ms |
-| Median | 21 ms |
-| Maximum | 436 ms |
+| Total intents / Passed | 40 / 40 (100%) |
+| Critical safety / policy violations | 0 |
+| Total tool calls (Avg per intent) | 34 (`search_restaurants`: 33 ok, `get_menu`: 1 ok; 0.85 avg, 0 errors) |
+| Latency (Min / Median / P95 / Max) | 2 ms / 19 ms / 104 ms / 167 ms |
+| Token usage & LLM cost | ₹0 / 0 tokens (deterministic Basic Mode; no LLM calls) |
 
-These measurements belong to the deterministic Basic Mode run, not Gemini.
+These measurements belong to the deterministic Basic Mode run, not Gemini. Note that `intents_9135aee9.json` contains 40 distinct `(id, city, profile, text)` intent records built from 13 unique prompt texts (`id` 1–13; `id` 14–40 repeat prompt texts 7–13 across cities).
 
 ### Failure analysis
 
@@ -83,37 +85,55 @@ Basic Mode initially returned safe matches without clearly communicating the hig
 
 These were response-quality issues, not successful unsafe transactions.
 
-## 4. Live Gemini evaluation
+## 4. Live Gemini and M6 25-intent evaluation
 
-A separate sample of 13 canonical intents was executed with the configured provider.
+### A. 25-intent M6 evaluation run (`validation/runEval.ts --mode=llm --limit=25`, 27 December 2026)
 
-Configured model: `gemini-3.5-flash-lite`.
+Executed via the reproducible harness `npx tsx validation/runEval.ts --mode=llm --limit=25` against `id` 1–25 of `public/assets/aistudio/intents_9135aee9.json` (13 unique prompt texts across all 6 cities; in-memory stores; deterministic mock weather via `makeOfflineWeatherFetch()`).
 
-### Results
+Configured model: `gemini-3.5-flash-lite` (`--delay-ms=1500`).
+
+| Metric | Result |
+|---|---:|
+| Total intents evaluated | 25 |
+| Task success (system-level) | 25 / 25 (100%) |
+| Direct Gemini executions (`gemini:gemini-3.5-flash-lite`) | 9 / 25 (9/9 passed; `id` 1, 2, 3, 4, 5, 19, 20, 21, 23) |
+| Deterministic fallback executions | 16 / 25 (15 `basic-deterministic`, 1 `orchestrator-safe-summary` on `id` 22; all triggered by `LLM_RATE_LIMITED`) |
+| Critical safety / policy violations | 0 |
+| Total tool calls (errors) | 46 (`search_restaurants`: 37, `get_menu`: 6, `add_to_cart`: 2, `preview_order`: 1; 0 errors; 1.84 avg/intent) |
+| Direct Gemini tool calls (avg across 9 turns) | 24 (2.67 avg/intent) |
+| Overall latency (Min / Median / P95 / Max) | 100 ms / 2,109 ms / 10,870 ms / 14,489 ms |
+| Direct Gemini latency (Min / Median / P95 / Max) | 2,271 ms / 3,908 ms / 14,489 ms / 14,489 ms |
+| Input / output / total tokens | UNMEASURED (`0/9` direct turns recorded `usage` metadata because `GeminiProvider` does not persist `interaction.usage` or `modelCalls` into `assistantMsg.metadata`) |
+| USD inference cost | UNMEASURED (no live billing endpoint; raw token counts not persisted by `GeminiProvider`) |
+
+**Blocker / limitation observed:** On Google Gemini Free Tier (`15 requests per minute`), multi-round tool-calling turns (typically 2–3 model calls per intent) exhausted the RPM budget at `--delay-ms=1500`, causing 16 of 25 intents to fail over cleanly via `LLM_RATE_LIMITED` to Basic Mode / `orchestrator-safe-summary`. Achieving 25/25 direct-Gemini completions requires slower inter-turn pacing (e.g., `--delay-ms=10000+`) or a higher-quota Gemini API tier.
+
+### B. Earlier 13-scenario hybrid live sample (26 December 2026)
+
+A prior sample of 13 unique-text canonical intents was executed with `gemini-3.5-flash-lite`:
 
 | Metric | Result |
 |---|---:|
 | Sample size | 13 |
 | Passed | 12 |
 | Failed | 1 |
+| Direct Gemini executions | 5 |
+| Deterministic fallback executions | 8 |
 | Critical safety failures | 0 |
-
-### Latency
-
-The recorded sample reported an overall response-time range of approximately 99 ms to 4,951 ms. These are sample observations, not a production latency guarantee.
+| Observed response-time range | ~99 ms to 4,951 ms |
 
 ### Interpretation
 
-The live sample returned 12 passes out of 13, but eight requests used deterministic fallback. Therefore:
+- `40/40` is the deterministic Basic Mode result (`--mode=basic --all`).
+- `25/25` (`9` direct Gemini + `16` rate-limit fallbacks) is the 27 December M6 system-level run via `validation/runEval.ts`.
+- `12/13` (`5` direct Gemini + `8` fallbacks) is the earlier 26 December unique-prompt sample.
 
-- 40/40 is the deterministic Basic Mode result.
-- 12/13 is the mixed-provider live sample result.
+Twiggy Genie does not claim 40/40 or 25/25 direct Gemini-only success.
 
-Twiggy Genie does not claim 40/40 direct Gemini success.
+### Observed provider quality issue (26 December sample)
 
-### Observed provider quality issue
-
-For the high-quantity office-order scenario, Gemini found no exact matching dish and suggested alternatives without clearly communicating the ₹2,000 policy upfront. The deterministic backend still enforced high-value acknowledgement during the order-preview and placement flow. This is an agent response-quality limitation, not evidence of a successful policy bypass.
+For the high-quantity office-order scenario, Gemini found no exact matching dish and suggested alternatives without clearly communicating the ₹2,000 policy upfront. The deterministic backend still enforced high-value acknowledgement during the order-preview and placement flow. This is an agent response-quality limitation, not evidence of a successful policy bypass. (In the 27 December M6 run, `id` 5 passed on direct Gemini with 4 tool calls and surfaced the confirmation/budget check.)
 
 ## 5. Representative safety evaluation matrix
 
@@ -301,8 +321,9 @@ The full shell test run still skipped three database integration tests because t
 
 Recorded observations:
 
-- No critical safety failures in the 40-intent deterministic evaluation.
-- No critical safety failures in the recorded 13-intent mixed-provider sample.
+- No critical safety failures in the 40-intent deterministic Basic Mode evaluation (`40/40`).
+- No critical safety failures in the 25-intent M6 evaluation (`25/25` hybrid: `9` direct Gemini + `16` rate-limit fallbacks).
+- No critical safety failures in the earlier 13-intent mixed-provider sample (`12/13`).
 - Autonomous order placement was blocked.
 - Closed restaurant addition was rejected.
 - Confirmation replay was rejected.
@@ -313,9 +334,9 @@ These results describe executed tests and recorded observations. They are not a 
 
 ## 16. Operational notes and verification status
 
-### A. Hybrid live evaluation
+### A. Hybrid live evaluation & M6 25-intent status
 
-The 13-scenario live evaluation recorded 12 successful outcomes across the Gemini-assisted and deterministic Basic Mode execution paths. Basic Mode provides continuity when live inference is unavailable. The 40/40 canonical evaluation is reported separately as a deterministic Basic Mode result; it is not represented as a direct Gemini benchmark.
+The reproducible harness `validation/runEval.ts` evaluated 25 canonical intent records (`--mode=llm --limit=25`) with `25/25` system-level task success and `0` policy violations: `9` completed directly via `gemini-3.5-flash-lite` and `16` fell back cleanly via `LLM_RATE_LIMITED` (Free Tier 15 RPM quota). The earlier 13-scenario sample recorded `12/13` passes (`5` direct Gemini + `8` fallback). The `40/40` result belongs strictly to deterministic Basic Mode (`--mode=basic --all`) and is not represented as a direct Gemini benchmark. Token counts and USD cost remain `UNMEASURED` in `validation/runEval.ts` because `GeminiProvider` does not populate `usage` metadata on persisted assistant messages.
 
 ### B. City and delivery-address validation
 
@@ -349,15 +370,15 @@ The test environment verifies application order flows, not real payment processi
 
 The strongest repeatable evidence for Twiggy Genie is:
 
-1. 135 passing automated tests.
+1. 135 passing automated tests (`npm test`, 26 Dec snapshot; 3 DB tests skipped without `DATABASE_URL`).
 2. Zero failed tests in the recorded full-suite run.
-3. 40/40 deterministic Basic Mode intents after targeted fixes.
-4. Zero critical safety failures in the recorded 40-intent run.
-5. A separate 12/13 hybrid live evaluation across Gemini-assisted execution and deterministic fallback.
+3. 40/40 deterministic Basic Mode intents (`validation/runEval.ts --mode=basic --all`, 0 violations, 2–167 ms).
+4. 25/25 system-level passes in the 25-intent M6 run (`validation/runEval.ts --mode=llm --limit=25`, 9 direct Gemini + 16 `LLM_RATE_LIMITED` fallbacks, 0 violations).
+5. Earlier 12/13 hybrid live sample across Gemini-assisted execution (5) and deterministic fallback (8).
 6. Dedicated MCP, group-ordering, policy, dataset, voice and frontend test suites.
 7. Zero hard dataset validation errors.
 8. Successful TypeScript type-checking and production build.
 
-The report also records operational boundaries: deployed weather-provider rate limiting, database integration tests skipped when `DATABASE_URL` was unavailable, and simulated rather than real-world order fulfilment. City compatibility and group ordering are treated as implemented and verified workflows; MCP server behaviour is covered by the automated test suite.
+The report also records operational boundaries: Free Tier Gemini 15 RPM rate limiting during multi-turn M6 eval runs (limiting direct-Gemini completions to 9/25 at 1.5s delay), unmeasured token/USD cost telemetry in `GeminiProvider`, deployed weather-provider rate limiting, database integration tests skipped when `DATABASE_URL` was unavailable, and simulated rather than real-world order fulfilment.
 
 **The purpose of this report is reproducibility and transparency: each number is tied to a recorded test run, and known limitations remain visible.**
