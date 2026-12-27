@@ -22,7 +22,15 @@ export interface LoadedRawDataset {
 }
 
 export function resolveSuppliedDatasetPaths(rootDir: string = process.cwd()): SuppliedDatasetPaths {
-  const baseDir = path.resolve(rootDir, 'public/assets/aistudio');
+  const candidates = [
+    path.resolve(rootDir, 'public/assets/data'),
+    path.resolve(rootDir, 'public/assets/dataset'),
+    path.resolve(rootDir, 'public/assets/aistudio'),
+  ];
+  const baseDir =
+    candidates.find((d) => fs.existsSync(path.join(d, 'restaurants_4b5456c2.json'))) ??
+    candidates[2];
+
   return {
     baseDir,
     readme: path.join(baseDir, 'README_15ee2593.md'),

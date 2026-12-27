@@ -14,7 +14,7 @@ import {
 
 export const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 export const DEFAULT_WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
-export const DEFAULT_WEATHER_TIMEOUT_MS = 2500;
+export const DEFAULT_WEATHER_TIMEOUT_MS = 4000;
 export const DEFAULT_INDIA_TIMEZONE = 'Asia/Kolkata' as const;
 
 const MEAL_PERIOD_LABELS: Readonly<Record<MealPeriod, { label: string; guidance: string }>> = {
@@ -308,14 +308,18 @@ export async function fetchCityWeather(
   const fetchFn = options.fetchFn ?? fetch;
 
   const defaultCoords = getDefaultCoordinatesForCity(city);
-  const lat =
-    typeof options.lat === 'number' && Number.isFinite(options.lat)
-      ? options.lat
-      : defaultCoords.lat;
-  const lng =
-    typeof options.lng === 'number' && Number.isFinite(options.lng)
-      ? options.lng
-      : defaultCoords.lng;
+  const hasCustomCoords =
+    typeof options.lat === 'number' &&
+    Number.isFinite(options.lat) &&
+    options.lat >= -90 &&
+    options.lat <= 90 &&
+    typeof options.lng === 'number' &&
+    Number.isFinite(options.lng) &&
+    options.lng >= -180 &&
+    options.lng <= 180 &&
+    !(options.lat === 0 && options.lng === 0);
+  const lat = hasCustomCoords ? options.lat! : defaultCoords.lat;
+  const lng = hasCustomCoords ? options.lng! : defaultCoords.lng;
 
   const cacheKey = `${city.toLowerCase()}:${lat.toFixed(2)},${lng.toFixed(2)}`;
   if (!options.bypassCache) {
@@ -365,10 +369,20 @@ export async function fetchCityWeather(
       signal: timeoutController.signal,
     });
 
-    if (!response || !response.ok) {
+    if (!response) {
+      return buildUnavailableWeather(city, 'Weather service returned an empty response.', nowMs);
+    }
+    if (response.status === 429) {
       return buildUnavailableWeather(
         city,
-        `Weather service returned HTTP ${response?.status ?? 'error'}.`,
+        'Weather service rate limit exceeded (HTTP 429).',
+        nowMs
+      );
+    }
+    if (!response.ok) {
+      return buildUnavailableWeather(
+        city,
+        `Weather service returned HTTP ${response.status}.`,
         nowMs
       );
     }
@@ -384,7 +398,16 @@ export async function fetchCityWeather(
       return buildUnavailableWeather(city, 'Malformed weather response object.', nowMs);
     }
 
-    const current = (payload as { current?: unknown }).current;
+    const payloadRecord = payload as { error?: unknown; reason?: unknown; current?: unknown };
+    if (payloadRecord.error === true) {
+      const apiReason =
+        typeof payloadRecord.reason === 'string' && payloadRecord.reason.trim().length > 0
+          ? payloadRecord.reason.trim()
+          : 'Weather service rejected the forecast request.';
+      return buildUnavailableWeather(city, apiReason, nowMs);
+    }
+
+    const current = payloadRecord.current;
     if (!current || typeof current !== 'object' || Array.isArray(current)) {
       return buildUnavailableWeather(city, 'Weather response missing current conditions.', nowMs);
     }
@@ -400,7 +423,8 @@ export async function fetchCityWeather(
       temp > 60 ||
       typeof weatherCode !== 'number' ||
       !Number.isInteger(weatherCode) ||
-      weatherCode < 0
+      weatherCode < 0 ||
+      weatherCode > 99
     ) {
       return buildUnavailableWeather(
         city,
@@ -451,6 +475,9 @@ export async function fetchCityWeather(
   } catch (error) {
     if (timedOut) {
       return buildUnavailableWeather(city, 'Weather service request timed out.', nowMs);
+    }
+    if (options.signal?.aborted) {
+      return buildUnavailableWeather(city, 'Weather request cancelled.', nowMs);
     }
     const reason =
       error instanceof Error && error.message
@@ -701,8 +728,10 @@ export function formatContextPromptLine(info: TurnContextualInfo): string {
     info.weather.status === 'available'
       ? `available (${info.weather.temperatureC}°C, ${info.weather.summary}${
           info.weather.isRainy ? ', rainy' : ''
-        }${info.weather.precipitationMm !== null ? `, precip=${info.weather.precipitationMm}mm` : ''})`
+        }${info.weather.precipitationMm !== null ? `, precip=${info.weather.precipitationMm}mm` : ''}${
+          info.weather.relativeHumidity !== null ? `, humidity=${info.weather.relativeHumidity}%` : ''
+        })`
       : `unavailable (${info.weather.reason})`;
 
-  return `CONTEXT: city=${info.city}; localTime=${info.localTimeDisplay} (${info.timezone}); mealPeriod=${info.mealPeriod} (${info.mealLabel}); weather=${weatherDesc}`;
+  return `CONTEXT (live server telemetry via open-meteo): city=${info.city}; localTime=${info.localTimeDisplay} (${info.timezone}); mealPeriod=${info.mealPeriod} (${info.mealLabel}); weather=${weatherDesc}`;
 }

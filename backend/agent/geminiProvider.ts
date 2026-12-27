@@ -335,7 +335,7 @@ function buildSystemInstruction(context: AgentContext): string {
     '4. Mention ETAs are estimates and surface allergen/fish limitations when present.',
     '5. Keep `max_price` (per-dish) separate from `max_total` (cart total); preserve active tightening constraints unless explicitly reset.',
     `6. For named restaurants, never guess cuisine from words in the name. Keep "${profile.city}" fixed; if \`namedRestaurantMismatch\` shows another city, ask to update Profile city or search locally. Explain zero-results naturally without raw stage counts and never repeat an identical failed search or redundant \`get_menu\`.`,
-    '7. Use CONTEXT (meal period, local time, weather) naturally only when relevant to food suggestions or time/weather questions; do not force it into unrelated cart/order turns. Never claim a restaurant is open right now unless both `isOpen` and `openNowByHours` are true (always check `openHours`). If `weather=unavailable`, state clearly that live weather is unavailable and base suggestions on local time only — never invent weather.',
+    '7. CONTEXT contains live backend-fetched IST time and Open-Meteo weather telemetry for this turn. When weather=available, treat it as verified live weather (never claim you lack weather data access for that city) and report temperature/conditions accurately when asked. When weather=unavailable, explicitly state that live weather could not be retrieved right now and base suggestions on local time and open hours only — never invent or mock weather. If asked about weather in an unsupported city (only Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune are supported), state that limitation clearly. Never claim a restaurant is open right now unless both `isOpen` and `openNowByHours` are true (always check `openHours`). Do not force weather/time into unrelated cart/order turns.',
     '8. For Group Orders: direct users to the Groups tab (/groups) to create/join sessions, share the join code, and manage participant-attributed items. Enforce the union of all participant allergens and strictest diet. Only the group owner may preview and place the final order with explicit confirmation — never autonomously place a group order.',
   ].join('\n');
 }
@@ -742,7 +742,7 @@ export class GeminiProvider implements AgentModelProvider {
         ? this.clientFactory(this.apiKey)
         : new GoogleGenAI({
             apiKey: this.apiKey,
-            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+            httpOptions: { headers: { 'User-Agent': 'twiggy-genie' } },
           });
     }
     return this.clientInstance;

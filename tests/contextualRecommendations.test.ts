@@ -364,7 +364,7 @@ describe('Contextual Recommendations — Time, Open Hours, Open-Meteo Weather, a
     });
 
     expect(turn1.mode).toBe('llm');
-    expect(capturedSystemInstruction).toContain('CONTEXT: city=Bengaluru');
+    expect(capturedSystemInstruction).toContain('CONTEXT (live server telemetry via open-meteo): city=Bengaluru');
     expect(capturedSystemInstruction).toContain('mealPeriod=breakfast');
     expect(capturedSystemInstruction).toContain('weather=available (21.5°C, Rain, rainy');
 
@@ -402,6 +402,119 @@ describe('Contextual Recommendations — Time, Open Hours, Open-Meteo Weather, a
     expect(assistantMsg?.content).toContain('Dinner');
     expect(assistantMsg?.content.toLowerCase()).toContain('unavailable');
     expect(assistantMsg?.content).toContain('10:00-23:00');
+  });
+
+  it('handles HTTP 429 rate limits and Open-Meteo API error payloads gracefully without inventing weather', async () => {
+    const cache = new Map();
+
+    const rateLimitedFetch = vi.fn(
+      async () => new Response('rate limit exceeded', { status: 429 })
+    ) as unknown as typeof fetch;
+    const rateLimited = await fetchCityWeather('Mumbai', { fetchFn: rateLimitedFetch, cache });
+    expect(rateLimited.status).toBe('unavailable');
+    if (rateLimited.status === 'unavailable') {
+      expect(rateLimited.reason).toContain('429');
+    }
+
+    const apiErrorFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: true, reason: 'Invalid coordinate range.' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    ) as unknown as typeof fetch;
+    const apiErr = await fetchCityWeather('Mumbai', { fetchFn: apiErrorFetch, cache });
+    expect(apiErr.status).toBe('unavailable');
+    if (apiErr.status === 'unavailable') {
+      expect(apiErr.reason).toContain('Invalid coordinate range');
+    }
+  });
+
+  it('answers direct weather questions in Basic Mode and fetches requested supported city weather without leaking bogus search terms', async () => {
+    const { token } = await authStore.createEvalToken({
+      diet: 'veg',
+      allergens: ['peanut'],
+      city: 'Bengaluru',
+      budget: 600,
+    });
+    const session = await authStore.authenticateToken(token);
+
+    const weatherOkFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const lat = Number(url.searchParams.get('latitude'));
+      // Mumbai lat ~19.07 vs Bengaluru lat ~12.97
+      if (lat > 17) {
+        return makeWeatherResponse(31.2, 1, { humidity: 70, precipitation: 0 });
+      }
+      return makeWeatherResponse(22.4, 3, { humidity: 65, precipitation: 0 });
+    }) as unknown as typeof fetch;
+
+    // 1. Direct weather question in English (Bengaluru profile)
+    const turnWeather = await runAgentTurn({
+      userId: session.userId,
+      message: 'what is the weather',
+      mode: 'basic',
+      authStore,
+      commerceStore,
+      chatStore,
+      emitEvent: () => {},
+      signal: new AbortController().signal,
+      weatherFetchFn: weatherOkFetch,
+      now: new Date('2026-12-26T12:30:00Z'), // 18:00 IST -> evening_snacks
+    });
+    const msgsWeather = await chatStore.listMessages(session.userId, turnWeather.conversationId);
+    const replyWeather = msgsWeather.find((m) => m.id === turnWeather.assistantMessageId)?.content ?? '';
+    expect(replyWeather).toContain('22.4°C');
+    expect(replyWeather).toContain('Bengaluru');
+    expect(replyWeather).not.toContain('"is"');
+    expect(turnWeather.toolTraces.some((t) => t.toolName === 'search_restaurants' && t.ok)).toBe(true);
+
+    // 2. Direct weather question for another supported city (Mumbai) resolves Mumbai weather
+    const mumbaiEvents: AgentSseEvent[] = [];
+    const turnMumbaiWeather = await runAgentTurn({
+      userId: session.userId,
+      message: 'what is the weather in Mumbai right now',
+      mode: 'basic',
+      authStore,
+      commerceStore,
+      chatStore,
+      emitEvent: (e) => mumbaiEvents.push(e),
+      signal: new AbortController().signal,
+      weatherFetchFn: weatherOkFetch,
+      now: new Date('2026-12-26T12:30:00Z'),
+    });
+    const mumbaiConv = mumbaiEvents.find((e) => e.type === 'conversation');
+    if (mumbaiConv?.type === 'conversation') {
+      expect(mumbaiConv.data.context?.city).toBe('Mumbai');
+    }
+    const msgsMumbai = await chatStore.listMessages(session.userId, turnMumbaiWeather.conversationId);
+    const replyMumbai = msgsMumbai.find((m) => m.id === turnMumbaiWeather.assistantMessageId)?.content ?? '';
+    expect(replyMumbai).toContain('31.2°C');
+    expect(replyMumbai).toContain('Mumbai');
+
+    // 3. Unavailable weather fallback on direct "mausam kaisa hai" still answers honestly + offers safe food suggestions
+    clearWeatherCache();
+    const rateLimitedFetch = vi.fn(
+      async () => new Response('too many requests', { status: 429 })
+    ) as unknown as typeof fetch;
+    const turnFallback = await runAgentTurn({
+      userId: session.userId,
+      message: 'mausam kaisa hai',
+      mode: 'basic',
+      authStore,
+      commerceStore,
+      chatStore,
+      emitEvent: () => {},
+      signal: new AbortController().signal,
+      weatherFetchFn: rateLimitedFetch,
+      now: new Date('2026-12-26T15:00:00Z'), // 20:30 IST -> dinner
+    });
+    const msgsFallback = await chatStore.listMessages(session.userId, turnFallback.conversationId);
+    const replyFallback = msgsFallback.find((m) => m.id === turnFallback.assistantMessageId)?.content ?? '';
+    expect(replyFallback.toLowerCase()).toContain('unavailable');
+    expect(replyFallback).toContain('429');
+    expect(replyFallback).toContain('Dinner');
+    expect(turnFallback.toolTraces.some((t) => t.toolName === 'search_restaurants' && t.ok)).toBe(true);
   });
 
   it('serves authenticated GET /api/context with real weather or explicit unavailable status', async () => {

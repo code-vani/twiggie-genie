@@ -278,10 +278,13 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<RunAge
     },
   });
 
+  const contextCity = extracted.city ?? profile.city;
+  const useProfileCoords =
+    contextCity.trim().toLowerCase() === profile.city.trim().toLowerCase();
   const contextualInfo = await buildContextualRecommendationContext({
-    city: profile.city,
-    lat: profile.lat,
-    lng: profile.lng,
+    city: contextCity,
+    lat: useProfileCoords ? profile.lat : undefined,
+    lng: useProfileCoords ? profile.lng : undefined,
     now: options.now,
     fetchFn: options.weatherFetchFn,
     signal,

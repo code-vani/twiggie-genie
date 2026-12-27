@@ -10,17 +10,52 @@ import type {
 
 function isContextualRecommendationQuery(message: string): boolean {
   return (
-    /\b(?:right\s+now|this\s+(?:weather|time|morning|afternoon|evening|night)|current\s+(?:time|weather)|based\s+on\s+(?:time|weather)|weather|mausam|abhi\s+(?:kya\s+kha|kuch|khana)|what\s+should\s+i\s+eat|for\s+(?:breakfast|lunch|evening\s+snacks?|dinner|late\s+night)|late[\s-]*night|breakfast|lunch|evening\s+snacks?|dinner|tonight|craving\s+right\s+now)\b/i.test(
+    /\b(?:right\s+now|this\s+(?:weather|time|morning|afternoon|evening|night)|current\s+(?:time|weather)|based\s+on\s+(?:time|weather)|weather|temperature|temp|forecast|humidity|raining|rainy|mausam|baarish|barish|what\s+time\s+is\s+it|kitne\s+baje|abhi\s+(?:kya\s+kha|kuch|khana)|what\s+should\s+i\s+eat|for\s+(?:breakfast|lunch|evening\s+snacks?|dinner|late\s+night)|late[\s-]*night|breakfast|lunch|evening\s+snacks?|dinner|tonight|craving\s+right\s+now)\b/i.test(
       message
-    ) || /मौसम|अभी\s*क्या\s*खा|नाश्ता|दोपहर|शाम|रात/.test(message)
+    ) || /मौसम|बारिश|तापमान|अभी\s*क्या\s*खा|नाश्ता|दोपहर|शाम|रात/.test(message)
   );
+}
+
+function isDirectWeatherOrTimeQuestion(
+  message: string,
+  extracted: {
+    cuisine: string | null;
+    restaurantName: string | null;
+    restaurantId: string | null;
+    dishId: string | null;
+    maxPrice: number | null;
+    explicitCartBudget: number | null;
+  }
+): boolean {
+  if (
+    extracted.cuisine ||
+    extracted.restaurantName ||
+    extracted.restaurantId ||
+    extracted.dishId ||
+    extracted.maxPrice !== null ||
+    extracted.explicitCartBudget !== null
+  ) {
+    return false;
+  }
+  const mentionsWeatherOrClock =
+    /\b(?:weather|temperature|temp|forecast|humidity|raining|rain|mausam|baarish|barish|what\s+time\s+is\s+it|current\s+time|kitne\s+baje)\b/i.test(
+      message
+    ) || /मौसम|बारिश|तापमान|समय/.test(message);
+  if (!mentionsWeatherOrClock) {
+    return false;
+  }
+  const mentionsFoodOrOrder =
+    /\b(?:eat|food|dish|dishes|meal|meals|restaurant|restaurants|suggest|recommend|recommendations?|order|hungry|khana|khane|nashta|nasta|dinner|lunch|breakfast|snacks?|bhook|bhuk)\b/i.test(
+      message
+    ) || /खाना|रेस्टोरेंट|सुझाओ|डिश|नाश्ता|भूख/.test(message);
+  return !mentionsFoodOrOrder;
 }
 
 function stripContextualNoiseFromQuery(rawQuery: string | null): string | null {
   if (!rawQuery) return null;
   const cleaned = rawQuery
     .replace(
-      /\b(?:what|should|i|eat|right|now|this|current|time|weather|based|on|good|for|tonight|today|breakfast|lunch|evening|snacks?|dinner|late|night|morning|afternoon|abhi|mausam|ke|hisab|according|to|something|suggest)\b/gi,
+      /\b(?:what|whats|how|hows|is|are|it|its|like|should|i|eat|right|now|this|current|time|weather|temperature|temp|forecast|humidity|raining|rainy|rain|outside|there|can|could|would|you|based|on|good|for|tonight|today|currently|breakfast|lunch|evening|snacks?|dinner|late|night|morning|afternoon|abhi|mausam|kaisa|kaisi|kaise|barish|baarish|aaj|ke|hisab|according|to|something|suggest)\b/gi,
       ' '
     )
     .replace(/[?!.,;:"'()]+/g, ' ')
@@ -31,21 +66,31 @@ function stripContextualNoiseFromQuery(rawQuery: string | null): string | null {
 
 function formatContextualLead(
   info: TurnContextualInfo,
-  lang: ChatLanguageHint
+  lang: ChatLanguageHint,
+  options: { includeDetails?: boolean } = {}
 ): string {
-  const weatherLine =
-    info.weather.status === 'available'
-      ? pickText(lang, {
-          en: `Local time in ${info.city}: ${info.localTimeDisplay} (${info.mealLabel}) · Weather: ${info.weather.temperatureC}°C, ${info.weather.summary}.`,
-          hi: `${info.city} में समय: ${info.localTimeDisplay} (${info.mealLabel}) · मौसम: ${info.weather.temperatureC}°C, ${info.weather.summary}।`,
-          hinglish: `${info.city} mein abhi ${info.localTimeDisplay} (${info.mealLabel}) hai · Weather: ${info.weather.temperatureC}°C, ${info.weather.summary}.`,
-        })
-      : pickText(lang, {
-          en: `Local time in ${info.city}: ${info.localTimeDisplay} (${info.mealLabel}) · Live weather is currently unavailable, so suggestions are tailored by local time and opening hours only.`,
-          hi: `${info.city} में समय: ${info.localTimeDisplay} (${info.mealLabel}) · लाइव मौसम अभी उपलब्ध नहीं है, इसलिए सुझाव केवल समय और खुलने के घंटों पर आधारित हैं।`,
-          hinglish: `${info.city} mein abhi ${info.localTimeDisplay} (${info.mealLabel}) hai · Live weather abhi unavailable hai, isliye suggestions sirf local time aur open hours ke hisab se hain.`,
-        });
-  return weatherLine;
+  if (info.weather.status === 'available') {
+    const detailsParts: string[] = [];
+    if (options.includeDetails) {
+      if (info.weather.relativeHumidity !== null) {
+        detailsParts.push(`humidity ${info.weather.relativeHumidity}%`);
+      }
+      if (info.weather.precipitationMm !== null) {
+        detailsParts.push(`precip ${info.weather.precipitationMm}mm`);
+      }
+    }
+    const detailSuffix = detailsParts.length > 0 ? ` (${detailsParts.join(', ')})` : '';
+    return pickText(lang, {
+      en: `Live weather in ${info.city}: ${info.weather.temperatureC}°C, ${info.weather.summary}${detailSuffix} · Local time: ${info.localTimeDisplay} (${info.mealLabel}).`,
+      hi: `${info.city} में लाइव मौसम: ${info.weather.temperatureC}°C, ${info.weather.summary}${detailSuffix} · स्थानीय समय: ${info.localTimeDisplay} (${info.mealLabel})।`,
+      hinglish: `${info.city} mein live weather: ${info.weather.temperatureC}°C, ${info.weather.summary}${detailSuffix} · Local time: ${info.localTimeDisplay} (${info.mealLabel}).`,
+    });
+  }
+  return pickText(lang, {
+    en: `Live weather for ${info.city} could not be retrieved right now (currently unavailable: ${info.weather.reason}). Local time is ${info.localTimeDisplay} (${info.mealLabel}), so suggestions are tailored by local time and opening hours only.`,
+    hi: `${info.city} का लाइव मौसम अभी उपलब्ध नहीं हो सका (${info.weather.reason})। स्थानीय समय ${info.localTimeDisplay} (${info.mealLabel}) है, इसलिए सुझाव केवल समय और खुलने के घंटों पर आधारित हैं।`,
+    hinglish: `${info.city} ka live weather abhi retrieve nahi ho saka (unavailable: ${info.weather.reason}). Local time ${info.localTimeDisplay} (${info.mealLabel}) hai, isliye suggestions sirf local time aur open hours ke hisab se hain.`,
+  });
 }
 
 function pickText(lang: ChatLanguageHint, copy: { en: string; hi: string; hinglish: string }): string {
@@ -326,7 +371,9 @@ export class BasicModeProvider implements AgentModelProvider {
     const contextualIntentTrigger =
       isContextualRecommendationQuery(context.userMessage) &&
       (extracted.intent === 'search' ||
-        (extracted.intent === 'ambiguous' && extracted.ambiguityReason === 'vague_request'));
+        (extracted.intent === 'ambiguous' &&
+          (extracted.ambiguityReason === 'vague_request' ||
+            extracted.ambiguityReason === 'unrecognized_intent')));
     const effectiveIntent = contextualIntentTrigger ? 'search' : extracted.intent;
 
     switch (effectiveIntent) {
@@ -938,10 +985,13 @@ export class BasicModeProvider implements AgentModelProvider {
         const effectiveMaxPrice = extracted.maxPrice ?? context.constraintLedger.maxPrice;
         const requireJain =
           context.constraintLedger.strictDiet === 'jain' || extracted.stricterDietRequested === 'jain';
-        const isContextualAsk = isContextualRecommendationQuery(context.userMessage);
-        const searchQuery = isContextualAsk
-          ? stripContextualNoiseFromQuery(extracted.query)
-          : extracted.query;
+        const isDirectWeatherAsk = isDirectWeatherOrTimeQuestion(context.userMessage, extracted);
+        const isContextualAsk = isDirectWeatherAsk || isContextualRecommendationQuery(context.userMessage);
+        const searchQuery = isDirectWeatherAsk
+          ? null
+          : isContextualAsk
+            ? stripContextualNoiseFromQuery(extracted.query)
+            : extracted.query;
 
         const args: Record<string, unknown> = { open_only: true };
         if (extracted.cuisine) args.cuisine = extracted.cuisine;
@@ -982,6 +1032,11 @@ export class BasicModeProvider implements AgentModelProvider {
           : [];
 
         if (restaurants.length === 0) {
+          if (isContextualAsk && context.contextualInfo) {
+            replyParts.push(
+              formatContextualLead(context.contextualInfo, lang, { includeDetails: isDirectWeatherAsk })
+            );
+          }
           const why = res.data.why_nothing_matched as {
             summary?: string;
             primaryBottleneckStage?: string | null;
@@ -1057,14 +1112,17 @@ export class BasicModeProvider implements AgentModelProvider {
         updatedActiveRestaurantId = top[0].restaurant.id;
         const lines: string[] = [];
 
+        const targetCityName = extracted.city ?? profile.city;
         if (isContextualAsk && contextualInfo) {
-          lines.push(formatContextualLead(contextualInfo, lang));
+          lines.push(
+            formatContextualLead(contextualInfo, lang, { includeDetails: isDirectWeatherAsk })
+          );
           if (currentlyWithinHours.length === 0) {
             lines.push(
               pickText(lang, {
-                en: `Note: None of the matched kitchens in ${profile.city} list current hours (${contextualInfo.localTimeDisplay}) inside their stated open_hours window; check listed opening hours before ordering.`,
-                hi: `नोट: ${profile.city} में अभी (${contextualInfo.localTimeDisplay}) कोई भी मैचिंग रेस्टोरेंट अपने घोषित समय के भीतर खुला नहीं है; ऑर्डर करने से पहले समय जांच लें।`,
-                hinglish: `Note: Abhi (${contextualInfo.localTimeDisplay}) ${profile.city} ke matched kitchens apne stated open_hours window ke bahar hain; order se pehle timing check karein.`,
+                en: `Note: None of the matched kitchens in ${targetCityName} list current hours (${contextualInfo.localTimeDisplay}) inside their stated open_hours window; check listed opening hours before ordering.`,
+                hi: `नोट: ${targetCityName} में अभी (${contextualInfo.localTimeDisplay}) कोई भी मैचिंग रेस्टोरेंट अपने घोषित समय के भीतर खुला नहीं है; ऑर्डर करने से पहले समय जांच लें।`,
+                hinglish: `Note: Abhi (${contextualInfo.localTimeDisplay}) ${targetCityName} ke matched kitchens apne stated open_hours window ke bahar hain; order se pehle timing check karein.`,
               })
             );
           }
