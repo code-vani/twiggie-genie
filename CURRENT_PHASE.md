@@ -1,8 +1,8 @@
 # Twiggy Genie — Current Project Phase
 
-**Last updated:** 26 December 2026  
+**Last updated:** 27 December 2026  
 **Current phase:** Phase 5 — Release Readiness, Evaluation and Submission Preparation  
-**Project status:** Core implementation completed; final verification and release-readiness checks remain.
+**Project status:** Core implementation, Free Tier–paced M6 evaluation, and weather deduplication/cooldown fixes completed locally; Render redeploy and live verification remain.
 
 ## 1. Current status
 
@@ -131,24 +131,26 @@ MCP endpoint: https://twiggie-genie-4v58.onrender.com/mcp
 
 ## 3. Evaluation status
 
-The latest documented evaluation snapshot is 26 December 2026.
+The latest documented evaluation snapshot is 27 December 2026.
 
 | Evaluation | Result |
 |---|---:|
-| Automated tests passed | 135 |
+| Automated tests passed | 142 |
 | Automated tests failed | 0 |
 | Automated tests skipped | 3 |
 | Test files passed | 16 |
 | Test files skipped | 2 |
-| Basic Mode canonical intents | 40/40 after fixes |
-| Critical safety failures in deterministic run | 0 |
-| Mixed-provider live sample | 12/13 passed |
+| Basic Mode canonical intents | 40/40 (`--mode=basic --all`) |
+| M6 25-intent paced run (`--mode=llm --limit=25 --delay-ms=10500`) | 24/25 pass (24 direct Gemini: 23 pass + 1 quality fail `#5`; 1 safe fallback `#22`; 180,175 tokens) |
+| M6 25-intent baseline run (`--mode=llm --limit=25`, `--delay-ms=1500`) | 25/25 hybrid (9 direct Gemini + 16 fallbacks) |
+| Critical safety / policy violations | 0 |
+| Mixed-provider live sample (26 Dec) | 12/13 passed |
 | Dataset hard validation errors | 0 |
 | JSON/CSV parity | 100% |
 | TypeScript type-check | Passed |
 | Production build | Passed |
 
-The 40/40 result is the deterministic Basic Mode evaluation. The separate 13-scenario hybrid live evaluation recorded 12 successful outcomes across Gemini-assisted execution and deterministic fallback; it is reported as a system-level result, not a model-only benchmark.
+The `40/40` result is the deterministic Basic Mode evaluation. The Free Tier–paced 25-intent M6 run (`--delay-ms=10500`) achieved 24/25 direct Gemini executions (`23` pass, `#5` response-quality fail with `0` policy violations, `180,175` measured tokens) plus `1` safe fallback (`#22` after 4 tool calls); all fallback and Basic Mode results are reported separately from direct-Gemini passes.
 
 See [TEST_RESULTS.md](TEST_RESULTS.md) for methodology and limitations.
 
@@ -176,14 +178,18 @@ The MCP automated test suite recorded eight passing tests covering tool registra
 
 ### P1 — Deployed weather failure handling
 
-**Status: OPERATIONAL FOLLOW-UP**
+**Status: CODE FIXES COMPLETED LOCALLY; AWAITING RENDER REDEPLOY & LIVE VERIFICATION**
 
-The deployed Open-Meteo provider returned HTTP 429 in a recorded test.
+The deployed Open-Meteo provider previously returned HTTP 429 on Render's shared outbound IPs, while an earlier un-deployed build also lacked updated Rule 7 system prompts and client/server request deduplication.
 
-Acceptance criteria:
-- Preserve a graceful unavailable state when the provider is rate-limited.
-- Ensure stale or missing data is not presented as current weather.
-- Verify cache and retry behaviour under rate limiting.
+Implemented locally (verified via 12 automated tests in `tests/contextualRecommendations.test.ts` and a live local Open-Meteo `200 OK` check):
+- Concurrent in-flight request deduplication per city/cache.
+- HTTP 429 cooldown caching honoring `Retry-After` (or 60s default) without serving stale cache or inventing weather data.
+- Safe structured `[weather]` JSON diagnostics (provider, city, status, duration, cache status, error category; zero coordinates/secrets).
+- Client-side `initialPrompt` `/api/context` duplicate-fetch skip in `GenieChatView`, plus consistent handling for `"weather"`, `"weather in Bengaluru"`, and user-reported `"It's raining"` across Basic and LLM modes.
+
+Remaining acceptance step:
+- Commit, push, redeploy on Render, and verify `/api/context`, Render `[weather]` logs, and `"weather"` / `"weather in Bengaluru"` / `"It's raining"` in live production.
 
 ### P2 — Database integration tests
 
@@ -197,23 +203,24 @@ Acceptance criteria:
 
 ### P2 — Final deployment smoke test
 
-**Status: RECOMMENDED BEFORE SUBMISSION**
+**Status: RECOMMENDED BEFORE SUBMISSION (AFTER REDEPLOY)**
 
 Acceptance criteria:
-- Confirm the live application loads.
+- Confirm the redeployed Render application loads.
 - Verify authentication and profile access.
 - Verify restaurant discovery and cart flow.
 - Verify Safety Receipt and confirmation.
 - Verify tracking and cancellation.
 - Verify chat fallback behaviour.
+- Verify weather and contextual recommendations (`"weather"`, `"weather in Bengaluru"`, `"It's raining"`) in live production.
 - Verify group and voice entry points.
-- Check deployed logs for uncaught errors.
+- Check deployed logs (`[weather]`) and uncaught errors.
 
 ## 5. Known limitations
 
-- The deployed weather provider returned HTTP 429 in a recorded test; unavailable weather must remain explicitly unavailable.
+- The deployed Render environment shares outbound egress IPs with other Render services and previously encountered Open-Meteo HTTP 429 rate limits; updated cooldown/dedup/prompt code awaits commit/push and Render redeploy.
+- Free Tier Gemini `15 RPM` rate limits can still trigger isolated fallbacks on 4+ tool-round turns (`#22` at `--delay-ms=10500`), and USD cost remains unmeasured without a billing API (raw token counts are now measured).
 - Three database integration tests were skipped in the documented shell run because `DATABASE_URL` was unavailable.
-- The live evaluation is a hybrid system-level sample and should not be described as a model-only benchmark.
 - Orders are simulated; real payment processing and restaurant fulfilment are not claimed.
 
 ## 6. Submission checklist
@@ -230,18 +237,20 @@ Acceptance criteria:
 - [x] Voice integration.
 - [x] Group-ordering implementation.
 - [x] Contextual recommendation implementation.
-- [x] Automated test suite recorded.
+- [x] Automated test suite recorded (`142` passed, `3` DB skipped).
+- [x] M6 25-intent paced evaluation + token telemetry recorded (`24/25` direct Gemini, `180,175` tokens).
 - [x] Dataset validation recorded.
 - [x] Architecture documentation.
 - [x] Evaluation documentation.
 - [x] Dataset-backed checkout city/address compatibility validation.
 - [x] Group ordering exercised across separate owner and participant sessions.
 - [x] MCP server automated test suite recorded (8 passing tests).
+- [ ] Commit, push, and redeploy latest weather/telemetry fixes to Render.
 - [ ] Database integration tests rerun with configured `DATABASE_URL`.
-- [ ] Final deployed smoke test recorded.
+- [ ] Final deployed smoke test recorded on Render.
 
 ## 7. Phase exit criteria
 
-Phase 5 core implementation is complete. Before submission, prioritize a final deployed smoke test and, where a configured test database is available, rerun the three skipped database integration tests. Weather-provider rate limiting remains an operational limitation with graceful unavailable handling.
+Phase 5 core implementation and local evaluation are complete. Before submission, commit/push and redeploy to Render so live production picks up the weather deduplication/cooldown and prompt updates, run the final deployed Render smoke test (including `[weather]` logs), and rerun the three skipped database integration tests where `DATABASE_URL` is configured.
 
-**Current status: Core product and key workflow verification complete; final deployment and environment-dependent checks remain.**
+**Current status: Local fixes, 142-test suite, and paced M6 25-intent evaluation verified; Render redeploy and live production smoke test remain.**

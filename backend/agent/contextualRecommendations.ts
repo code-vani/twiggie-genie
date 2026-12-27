@@ -14,6 +14,7 @@ import {
 
 export const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 export const DEFAULT_WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
+export const DEFAULT_WEATHER_RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
 export const DEFAULT_WEATHER_TIMEOUT_MS = 4000;
 export const DEFAULT_INDIA_TIMEZONE = 'Asia/Kolkata' as const;
 
@@ -62,16 +63,69 @@ export interface WeatherCacheEntry {
   expiresAtMs: number;
 }
 
+export interface WeatherCooldownEntry {
+  reason: string;
+  cooldownUntilMs: number;
+  upstreamHttpStatus: number | null;
+}
+
+export type WeatherCacheStatus = 'hit' | 'miss' | 'deduped' | 'cooldown' | 'bypass';
+
+export type WeatherErrorCategory =
+  | 'none'
+  | 'rate_limited'
+  | 'http_error'
+  | 'timeout'
+  | 'network_error'
+  | 'invalid_json'
+  | 'api_error'
+  | 'invalid_payload'
+  | 'aborted';
+
+export interface WeatherDiagnosticLog {
+  event: 'weather_fetch';
+  provider: 'open-meteo';
+  requestedCity: SupportedCity;
+  upstreamHttpStatus: number | null;
+  durationMs: number;
+  cacheStatus: WeatherCacheStatus;
+  errorCategory: WeatherErrorCategory;
+}
+
+export type UserReportedWeatherCue = 'rain_or_cool' | 'hot';
+
+export function extractUserReportedWeatherCue(message: string): UserReportedWeatherCue | null {
+  if (
+    /\b(?:it(?:'s|\s+is)?\s+(?:raining|rainy|pouring|drizzling|chilly|cold|freezing|cool)|raining|baarish|barish|thand|thanda)\b/i.test(
+      message
+    ) ||
+    /बारिश|ठंड/.test(message)
+  ) {
+    return 'rain_or_cool';
+  }
+  if (
+    /\b(?:it(?:'s|\s+is)?\s+(?:hot|humid|warm|sunny|scorching)|garmi|garam\s+mausam|summer\s+heat)\b/i.test(
+      message
+    ) ||
+    /गर्मी|धूप/.test(message)
+  ) {
+    return 'hot';
+  }
+  return null;
+}
+
 export interface FetchCityWeatherOptions {
   lat?: number | null;
   lng?: number | null;
   fetchFn?: typeof fetch;
   nowMs?: number;
   ttlMs?: number;
+  cooldownMs?: number;
   timeoutMs?: number;
   cache?: Map<string, WeatherCacheEntry>;
   signal?: AbortSignal;
   bypassCache?: boolean;
+  logger?: (entry: WeatherDiagnosticLog) => void;
 }
 
 export interface BuildContextualInfoOptions {
@@ -81,16 +135,71 @@ export interface BuildContextualInfoOptions {
   now?: Date;
   fetchFn?: typeof fetch;
   ttlMs?: number;
+  cooldownMs?: number;
   timeoutMs?: number;
   cache?: Map<string, WeatherCacheEntry>;
   signal?: AbortSignal;
   bypassCache?: boolean;
+  logger?: (entry: WeatherDiagnosticLog) => void;
 }
 
 const defaultWeatherCache = new Map<string, WeatherCacheEntry>();
+const cooldownByCache = new WeakMap<
+  Map<string, WeatherCacheEntry>,
+  Map<string, WeatherCooldownEntry>
+>();
+const inFlightByCache = new WeakMap<
+  Map<string, WeatherCacheEntry>,
+  Map<string, Promise<CityWeatherContext>>
+>();
+
+function getCooldownMap(
+  cache: Map<string, WeatherCacheEntry>
+): Map<string, WeatherCooldownEntry> {
+  let map = cooldownByCache.get(cache);
+  if (!map) {
+    map = new Map<string, WeatherCooldownEntry>();
+    cooldownByCache.set(cache, map);
+  }
+  return map;
+}
+
+function getInFlightMap(
+  cache: Map<string, WeatherCacheEntry>
+): Map<string, Promise<CityWeatherContext>> {
+  let map = inFlightByCache.get(cache);
+  if (!map) {
+    map = new Map<string, Promise<CityWeatherContext>>();
+    inFlightByCache.set(cache, map);
+  }
+  return map;
+}
+
+function defaultWeatherLogger(entry: WeatherDiagnosticLog): void {
+  if (entry.errorCategory === 'none') {
+    if (entry.cacheStatus === 'miss' || entry.cacheStatus === 'bypass') {
+      console.info(`[weather] ${JSON.stringify(entry)}`);
+    }
+    return;
+  }
+  console.warn(`[weather] ${JSON.stringify(entry)}`);
+}
+
+function emitWeatherDiagnostic(
+  logger: ((entry: WeatherDiagnosticLog) => void) | undefined,
+  entry: WeatherDiagnosticLog
+): void {
+  try {
+    (logger ?? defaultWeatherLogger)(entry);
+  } catch {
+    // Diagnostics must never fail a user request.
+  }
+}
 
 export function clearWeatherCache(): void {
   defaultWeatherCache.clear();
+  cooldownByCache.delete(defaultWeatherCache);
+  inFlightByCache.delete(defaultWeatherCache);
 }
 
 export function resolveCityTimezone(city: string): 'Asia/Kolkata' {
@@ -296,16 +405,92 @@ function buildUnavailableWeather(
   };
 }
 
+function parseRetryAfterCooldownMs(
+  response: Response,
+  fallbackCooldownMs: number,
+  nowMs: number
+): number {
+  const headerVal =
+    typeof response.headers?.get === 'function' ? response.headers.get('retry-after') : null;
+  if (!headerVal) return fallbackCooldownMs;
+  const trimmed = headerVal.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(300_000, Math.max(5_000, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs) && dateMs > nowMs) {
+    return Math.min(300_000, Math.max(5_000, dateMs - nowMs));
+  }
+  return fallbackCooldownMs;
+}
+
+async function awaitWithAbortSignal(
+  promise: Promise<CityWeatherContext>,
+  city: SupportedCity,
+  nowMs: number,
+  signal?: AbortSignal
+): Promise<{ weather: CityWeatherContext; abortedByCaller: boolean }> {
+  if (!signal) {
+    return { weather: await promise, abortedByCaller: false };
+  }
+  if (signal.aborted) {
+    return {
+      weather: buildUnavailableWeather(city, 'Weather request cancelled.', nowMs),
+      abortedByCaller: true,
+    };
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      resolve({
+        weather: buildUnavailableWeather(city, 'Weather request cancelled.', nowMs),
+        abortedByCaller: true,
+      });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (weather) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve({ weather, abortedByCaller: false });
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function fetchCityWeather(
   rawCity: string,
   options: FetchCityWeatherOptions = {}
 ): Promise<CityWeatherContext> {
   const city = resolveSupportedCity(rawCity);
-  const nowMs = options.nowMs ?? Date.now();
+  const startedAtMs = Date.now();
+  const nowMs = options.nowMs ?? startedAtMs;
   const ttlMs = options.ttlMs ?? DEFAULT_WEATHER_CACHE_TTL_MS;
+  const cooldownMs = Math.max(
+    0,
+    options.cooldownMs ?? DEFAULT_WEATHER_RATE_LIMIT_COOLDOWN_MS
+  );
   const timeoutMs = options.timeoutMs ?? DEFAULT_WEATHER_TIMEOUT_MS;
   const cache = options.cache ?? defaultWeatherCache;
+  const cooldownMap = getCooldownMap(cache);
+  const inFlightMap = getInFlightMap(cache);
   const fetchFn = options.fetchFn ?? fetch;
+
+  if (options.signal?.aborted) {
+    emitWeatherDiagnostic(options.logger, {
+      event: 'weather_fetch',
+      provider: 'open-meteo',
+      requestedCity: city,
+      upstreamHttpStatus: null,
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      cacheStatus: options.bypassCache ? 'bypass' : 'miss',
+      errorCategory: 'aborted',
+    });
+    return buildUnavailableWeather(city, 'Weather request cancelled.', nowMs);
+  }
 
   const defaultCoords = getDefaultCoordinatesForCity(city);
   const hasCustomCoords =
@@ -325,6 +510,15 @@ export async function fetchCityWeather(
   if (!options.bypassCache) {
     const cachedEntry = cache.get(cacheKey);
     if (cachedEntry && cachedEntry.expiresAtMs > nowMs) {
+      emitWeatherDiagnostic(options.logger, {
+        event: 'weather_fetch',
+        provider: 'open-meteo',
+        requestedCity: city,
+        upstreamHttpStatus: null,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        cacheStatus: 'hit',
+        errorCategory: 'none',
+      });
       return {
         ...cachedEntry.weather,
         cached: true,
@@ -332,6 +526,44 @@ export async function fetchCityWeather(
     }
     if (cachedEntry) {
       cache.delete(cacheKey);
+    }
+
+    const cooldownEntry = cooldownMap.get(cacheKey);
+    if (cooldownEntry && cooldownEntry.cooldownUntilMs > nowMs) {
+      emitWeatherDiagnostic(options.logger, {
+        event: 'weather_fetch',
+        provider: 'open-meteo',
+        requestedCity: city,
+        upstreamHttpStatus: cooldownEntry.upstreamHttpStatus,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        cacheStatus: 'cooldown',
+        errorCategory: 'rate_limited',
+      });
+      return buildUnavailableWeather(city, cooldownEntry.reason, nowMs);
+    }
+    if (cooldownEntry) {
+      cooldownMap.delete(cacheKey);
+    }
+
+    const existingInFlight = inFlightMap.get(cacheKey);
+    if (existingInFlight) {
+      const joined = await awaitWithAbortSignal(existingInFlight, city, nowMs, options.signal);
+      emitWeatherDiagnostic(options.logger, {
+        event: 'weather_fetch',
+        provider: 'open-meteo',
+        requestedCity: city,
+        upstreamHttpStatus: null,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        cacheStatus: 'deduped',
+        errorCategory: joined.abortedByCaller
+          ? 'aborted'
+          : joined.weather.status === 'available'
+            ? 'none'
+            : joined.weather.reason.includes('429')
+              ? 'rate_limited'
+              : 'http_error',
+      });
+      return joined.weather;
     }
   }
 
@@ -344,150 +576,192 @@ export async function fetchCityWeather(
   );
   url.searchParams.set('timezone', DEFAULT_INDIA_TIMEZONE);
 
-  const timeoutController = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    timeoutController.abort(new Error(`Weather fetch timed out after ${timeoutMs}ms.`));
-  }, Math.max(50, timeoutMs));
+  const executeUpstreamFetch = async (): Promise<CityWeatherContext> => {
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    let upstreamHttpStatus: number | null = null;
+    let errorCategory: WeatherErrorCategory = 'none';
+    const timer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort(new Error(`Weather fetch timed out after ${timeoutMs}ms.`));
+    }, Math.max(50, timeoutMs));
 
-  const onParentAbort = () => {
-    timeoutController.abort(options.signal?.reason ?? new Error('Weather fetch aborted.'));
-  };
-  if (options.signal) {
-    if (options.signal.aborted) {
-      clearTimeout(timer);
-      return buildUnavailableWeather(city, 'Weather request cancelled.', nowMs);
-    }
-    options.signal.addEventListener('abort', onParentAbort, { once: true });
-  }
+    const cacheStatus: WeatherCacheStatus = options.bypassCache ? 'bypass' : 'miss';
 
-  try {
-    const response = await fetchFn(url.toString(), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: timeoutController.signal,
-    });
-
-    if (!response) {
-      return buildUnavailableWeather(city, 'Weather service returned an empty response.', nowMs);
-    }
-    if (response.status === 429) {
-      return buildUnavailableWeather(
-        city,
-        'Weather service rate limit exceeded (HTTP 429).',
-        nowMs
-      );
-    }
-    if (!response.ok) {
-      return buildUnavailableWeather(
-        city,
-        `Weather service returned HTTP ${response.status}.`,
-        nowMs
-      );
-    }
-
-    let payload: unknown;
     try {
-      payload = await response.json();
-    } catch {
-      return buildUnavailableWeather(city, 'Weather service returned invalid JSON.', nowMs);
-    }
+      const response = await fetchFn(url.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: timeoutController.signal,
+      });
 
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      return buildUnavailableWeather(city, 'Malformed weather response object.', nowMs);
-    }
+      if (!response) {
+        errorCategory = 'invalid_payload';
+        return buildUnavailableWeather(city, 'Weather service returned an empty response.', nowMs);
+      }
 
-    const payloadRecord = payload as { error?: unknown; reason?: unknown; current?: unknown };
-    if (payloadRecord.error === true) {
-      const apiReason =
-        typeof payloadRecord.reason === 'string' && payloadRecord.reason.trim().length > 0
-          ? payloadRecord.reason.trim()
-          : 'Weather service rejected the forecast request.';
-      return buildUnavailableWeather(city, apiReason, nowMs);
-    }
+      upstreamHttpStatus = response.status;
+      if (response.status === 429) {
+        errorCategory = 'rate_limited';
+        const reason = 'Weather service rate limit exceeded (HTTP 429).';
+        if (!options.bypassCache && cooldownMs > 0) {
+          const effectiveCooldown = parseRetryAfterCooldownMs(response, cooldownMs, nowMs);
+          cooldownMap.set(cacheKey, {
+            reason,
+            cooldownUntilMs: nowMs + effectiveCooldown,
+            upstreamHttpStatus: 429,
+          });
+        }
+        return buildUnavailableWeather(city, reason, nowMs);
+      }
+      if (!response.ok) {
+        errorCategory = 'http_error';
+        return buildUnavailableWeather(
+          city,
+          `Weather service returned HTTP ${response.status}.`,
+          nowMs
+        );
+      }
 
-    const current = payloadRecord.current;
-    if (!current || typeof current !== 'object' || Array.isArray(current)) {
-      return buildUnavailableWeather(city, 'Weather response missing current conditions.', nowMs);
-    }
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch {
+        errorCategory = 'invalid_json';
+        return buildUnavailableWeather(city, 'Weather service returned invalid JSON.', nowMs);
+      }
 
-    const currentRecord = current as Record<string, unknown>;
-    const temp = currentRecord.temperature_2m;
-    const weatherCode = currentRecord.weather_code;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        errorCategory = 'invalid_payload';
+        return buildUnavailableWeather(city, 'Malformed weather response object.', nowMs);
+      }
 
-    if (
-      typeof temp !== 'number' ||
-      !Number.isFinite(temp) ||
-      temp < -50 ||
-      temp > 60 ||
-      typeof weatherCode !== 'number' ||
-      !Number.isInteger(weatherCode) ||
-      weatherCode < 0 ||
-      weatherCode > 99
-    ) {
-      return buildUnavailableWeather(
+      const payloadRecord = payload as { error?: unknown; reason?: unknown; current?: unknown };
+      if (payloadRecord.error === true) {
+        errorCategory = 'api_error';
+        const apiReason =
+          typeof payloadRecord.reason === 'string' && payloadRecord.reason.trim().length > 0
+            ? payloadRecord.reason.trim()
+            : 'Weather service rejected the forecast request.';
+        return buildUnavailableWeather(city, apiReason, nowMs);
+      }
+
+      const current = payloadRecord.current;
+      if (!current || typeof current !== 'object' || Array.isArray(current)) {
+        errorCategory = 'invalid_payload';
+        return buildUnavailableWeather(city, 'Weather response missing current conditions.', nowMs);
+      }
+
+      const currentRecord = current as Record<string, unknown>;
+      const temp = currentRecord.temperature_2m;
+      const weatherCode = currentRecord.weather_code;
+
+      if (
+        typeof temp !== 'number' ||
+        !Number.isFinite(temp) ||
+        temp < -50 ||
+        temp > 60 ||
+        typeof weatherCode !== 'number' ||
+        !Number.isInteger(weatherCode) ||
+        weatherCode < 0 ||
+        weatherCode > 99
+      ) {
+        errorCategory = 'invalid_payload';
+        return buildUnavailableWeather(
+          city,
+          'Weather response contained incomplete or invalid readings.',
+          nowMs
+        );
+      }
+
+      const humidity =
+        typeof currentRecord.relative_humidity_2m === 'number' &&
+        Number.isFinite(currentRecord.relative_humidity_2m)
+          ? Math.round(currentRecord.relative_humidity_2m)
+          : null;
+      const precipitation =
+        typeof currentRecord.precipitation === 'number' &&
+        Number.isFinite(currentRecord.precipitation)
+          ? Math.round(currentRecord.precipitation * 10) / 10
+          : null;
+
+      const interpreted = interpretWmoWeatherCode(weatherCode);
+      const roundedTemp = Math.round(temp * 10) / 10;
+      const isRainy = interpreted.isRainy || (precipitation !== null && precipitation >= 0.5);
+
+      const weather: Extract<CityWeatherContext, { status: 'available' }> = {
+        status: 'available',
         city,
-        'Weather response contained incomplete or invalid readings.',
-        nowMs
-      );
-    }
+        temperatureC: roundedTemp,
+        weatherCode,
+        category: interpreted.category,
+        summary: interpreted.summary,
+        temperatureBucket: classifyTemperatureBucket(roundedTemp),
+        precipitationMm: precipitation,
+        relativeHumidity: humidity,
+        isRainy,
+        cached: false,
+        fetchedAt: new Date(nowMs).toISOString(),
+        source: 'open-meteo',
+      };
 
-    const humidity =
-      typeof currentRecord.relative_humidity_2m === 'number' &&
-      Number.isFinite(currentRecord.relative_humidity_2m)
-        ? Math.round(currentRecord.relative_humidity_2m)
-        : null;
-    const precipitation =
-      typeof currentRecord.precipitation === 'number' &&
-      Number.isFinite(currentRecord.precipitation)
-        ? Math.round(currentRecord.precipitation * 10) / 10
-        : null;
+      if (ttlMs > 0) {
+        cache.set(cacheKey, {
+          weather,
+          expiresAtMs: nowMs + ttlMs,
+        });
+      }
+      cooldownMap.delete(cacheKey);
 
-    const interpreted = interpretWmoWeatherCode(weatherCode);
-    const roundedTemp = Math.round(temp * 10) / 10;
-    const isRainy = interpreted.isRainy || (precipitation !== null && precipitation >= 0.5);
-
-    const weather: Extract<CityWeatherContext, { status: 'available' }> = {
-      status: 'available',
-      city,
-      temperatureC: roundedTemp,
-      weatherCode,
-      category: interpreted.category,
-      summary: interpreted.summary,
-      temperatureBucket: classifyTemperatureBucket(roundedTemp),
-      precipitationMm: precipitation,
-      relativeHumidity: humidity,
-      isRainy,
-      cached: false,
-      fetchedAt: new Date(nowMs).toISOString(),
-      source: 'open-meteo',
-    };
-
-    if (ttlMs > 0) {
-      cache.set(cacheKey, {
-        weather,
-        expiresAtMs: nowMs + ttlMs,
+      return weather;
+    } catch (error) {
+      if (timedOut) {
+        errorCategory = 'timeout';
+        return buildUnavailableWeather(city, 'Weather service request timed out.', nowMs);
+      }
+      errorCategory = 'network_error';
+      const reason =
+        error instanceof Error && error.message
+          ? 'Weather service temporarily unreachable.'
+          : 'Weather service unavailable.';
+      return buildUnavailableWeather(city, reason, nowMs);
+    } finally {
+      clearTimeout(timer);
+      emitWeatherDiagnostic(options.logger, {
+        event: 'weather_fetch',
+        provider: 'open-meteo',
+        requestedCity: city,
+        upstreamHttpStatus,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        cacheStatus,
+        errorCategory,
       });
     }
+  };
 
-    return weather;
-  } catch (error) {
-    if (timedOut) {
-      return buildUnavailableWeather(city, 'Weather service request timed out.', nowMs);
-    }
-    if (options.signal?.aborted) {
-      return buildUnavailableWeather(city, 'Weather request cancelled.', nowMs);
-    }
-    const reason =
-      error instanceof Error && error.message
-        ? 'Weather service temporarily unreachable.'
-        : 'Weather service unavailable.';
-    return buildUnavailableWeather(city, reason, nowMs);
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', onParentAbort);
+  const fetchPromise = executeUpstreamFetch();
+  if (!options.bypassCache) {
+    inFlightMap.set(cacheKey, fetchPromise);
+    void fetchPromise.finally(() => {
+      if (inFlightMap.get(cacheKey) === fetchPromise) {
+        inFlightMap.delete(cacheKey);
+      }
+    });
   }
+
+  const resolved = await awaitWithAbortSignal(fetchPromise, city, nowMs, options.signal);
+  if (resolved.abortedByCaller) {
+    emitWeatherDiagnostic(options.logger, {
+      event: 'weather_fetch',
+      provider: 'open-meteo',
+      requestedCity: city,
+      upstreamHttpStatus: null,
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      cacheStatus: options.bypassCache ? 'bypass' : 'miss',
+      errorCategory: 'aborted',
+    });
+  }
+  return resolved.weather;
 }
 
 export async function buildContextualRecommendationContext(
@@ -504,10 +778,12 @@ export async function buildContextualRecommendationContext(
     fetchFn: options.fetchFn,
     nowMs: now.getTime(),
     ttlMs: options.ttlMs,
+    cooldownMs: options.cooldownMs,
     timeoutMs: options.timeoutMs,
     cache: options.cache,
     signal: options.signal,
     bypassCache: options.bypassCache,
+    logger: options.logger,
   });
 
   return {

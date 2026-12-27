@@ -14,6 +14,7 @@ import {
   getLocalClockForCity,
   runAgentTurn,
   toDiscoverySignals,
+  type WeatherDiagnosticLog,
 } from '../backend/agent/index.ts';
 import { discoverRestaurantsAndDishes } from '../backend/commerce/index.ts';
 import { getDefaultCoordinatesForCity } from '../backend/policy/index.ts';
@@ -405,17 +406,20 @@ describe('Contextual Recommendations — Time, Open Hours, Open-Meteo Weather, a
   });
 
   it('handles HTTP 429 rate limits and Open-Meteo API error payloads gracefully without inventing weather', async () => {
-    const cache = new Map();
-
+    const rateLimitCache = new Map();
     const rateLimitedFetch = vi.fn(
       async () => new Response('rate limit exceeded', { status: 429 })
     ) as unknown as typeof fetch;
-    const rateLimited = await fetchCityWeather('Mumbai', { fetchFn: rateLimitedFetch, cache });
+    const rateLimited = await fetchCityWeather('Mumbai', {
+      fetchFn: rateLimitedFetch,
+      cache: rateLimitCache,
+    });
     expect(rateLimited.status).toBe('unavailable');
     if (rateLimited.status === 'unavailable') {
       expect(rateLimited.reason).toContain('429');
     }
 
+    const apiErrCache = new Map();
     const apiErrorFetch = vi.fn(
       async () =>
         new Response(JSON.stringify({ error: true, reason: 'Invalid coordinate range.' }), {
@@ -423,7 +427,7 @@ describe('Contextual Recommendations — Time, Open Hours, Open-Meteo Weather, a
           headers: { 'Content-Type': 'application/json' },
         })
     ) as unknown as typeof fetch;
-    const apiErr = await fetchCityWeather('Mumbai', { fetchFn: apiErrorFetch, cache });
+    const apiErr = await fetchCityWeather('Mumbai', { fetchFn: apiErrorFetch, cache: apiErrCache });
     expect(apiErr.status).toBe('unavailable');
     if (apiErr.status === 'unavailable') {
       expect(apiErr.reason).toContain('Invalid coordinate range');
@@ -546,5 +550,225 @@ describe('Contextual Recommendations — Time, Open Hours, Open-Meteo Weather, a
     expect(body.context.mealPeriod).toBe('evening_snacks');
     expect(body.context.weather.status).toBe('unavailable');
     await app.close();
+  });
+
+  it('deduplicates concurrent in-flight weather fetches and logs safe structured diagnostics', async () => {
+    const cache = new Map();
+    const logs: WeatherDiagnosticLog[] = [];
+    const gate: { release: () => void } = { release: () => {} };
+    const slowOkFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          gate.release = () => resolve(makeWeatherResponse(26.3, 1, { humidity: 60 }));
+        })
+    ) as unknown as typeof fetch;
+
+    const p1 = fetchCityWeather('Bengaluru', {
+      fetchFn: slowOkFetch,
+      cache,
+      logger: (entry) => logs.push(entry),
+    });
+    const p2 = fetchCityWeather('Bengaluru', {
+      fetchFn: slowOkFetch,
+      cache,
+      logger: (entry) => logs.push(entry),
+    });
+
+    // Release the single shared upstream fetch after both callers enter.
+    await new Promise((r) => setTimeout(r, 10));
+    gate.release();
+
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(slowOkFetch).toHaveBeenCalledTimes(1);
+    expect(res1.status).toBe('available');
+    expect(res2.status).toBe('available');
+    expect(logs.some((l) => l.cacheStatus === 'miss' && l.upstreamHttpStatus === 200)).toBe(true);
+    expect(logs.some((l) => l.cacheStatus === 'deduped' && l.errorCategory === 'none')).toBe(true);
+    for (const entry of logs) {
+      expect(entry.provider).toBe('open-meteo');
+      expect(entry.requestedCity).toBe('Bengaluru');
+      expect(JSON.stringify(entry)).not.toContain('latitude');
+      expect(JSON.stringify(entry)).not.toContain('longitude');
+    }
+  });
+
+  it('applies HTTP 429 cooldown caching without hammering Open-Meteo and recovers once cooldown expires', async () => {
+    const cache = new Map();
+    const logs: WeatherDiagnosticLog[] = [];
+    const nowMs = Date.UTC(2026, 11, 27, 10, 0, 0);
+
+    let callIndex = 0;
+    const fetchMock = vi.fn(async () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Response('rate limit exceeded', {
+          status: 429,
+          headers: { 'Retry-After': '30' },
+        });
+      }
+      return makeWeatherResponse(25.1, 0, { humidity: 55 });
+    }) as unknown as typeof fetch;
+
+    // 1. Initial call hits HTTP 429 and starts a 30s cooldown
+    const first = await fetchCityWeather('Bengaluru', {
+      fetchFn: fetchMock,
+      cache,
+      nowMs,
+      logger: (entry) => logs.push(entry),
+    });
+    expect(first.status).toBe('unavailable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logs[0]?.errorCategory).toBe('rate_limited');
+    expect(logs[0]?.upstreamHttpStatus).toBe(429);
+
+    // 2. Call 10s later short-circuits cleanly via cooldown without invoking fetchFn
+    const duringCooldown = await fetchCityWeather('Bengaluru', {
+      fetchFn: fetchMock,
+      cache,
+      nowMs: nowMs + 10_000,
+      logger: (entry) => logs.push(entry),
+    });
+    expect(duringCooldown.status).toBe('unavailable');
+    if (duringCooldown.status === 'unavailable') {
+      expect(duringCooldown.reason).toContain('429');
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logs[1]?.cacheStatus).toBe('cooldown');
+    expect(logs[1]?.errorCategory).toBe('rate_limited');
+
+    // 3. Call after cooldown expires retries cleanly and recovers live weather
+    const afterCooldown = await fetchCityWeather('Bengaluru', {
+      fetchFn: fetchMock,
+      cache,
+      nowMs: nowMs + 35_000,
+      logger: (entry) => logs.push(entry),
+    });
+    expect(afterCooldown.status).toBe('available');
+    if (afterCooldown.status === 'available') {
+      expect(afterCooldown.temperatureC).toBe(25.1);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('handles single-word "weather", "weather in Bengaluru", and user-reported "It\'s raining" across Basic and LLM modes', async () => {
+    const { token } = await authStore.createEvalToken({
+      diet: 'veg',
+      allergens: ['peanut'],
+      city: 'Bengaluru',
+      budget: 500,
+    });
+    const { userId } = await authStore.authenticateToken(token);
+
+    const rateLimitedFetch = vi.fn(
+      async () => new Response('too many requests', { status: 429 })
+    ) as unknown as typeof fetch;
+
+    // Basic Mode handles single-word "weather" during 429 without inventing conditions
+    const turnSingleWord = await runAgentTurn({
+      userId,
+      message: 'weather',
+      mode: 'basic',
+      authStore,
+      commerceStore,
+      chatStore,
+      emitEvent: () => {},
+      signal: new AbortController().signal,
+      weatherFetchFn: rateLimitedFetch,
+      now: new Date('2026-12-27T13:30:00Z'), // 19:00 IST -> dinner
+    });
+    const msgsSingle = await chatStore.listMessages(userId, turnSingleWord.conversationId);
+    const replySingle = msgsSingle.find((m) => m.id === turnSingleWord.assistantMessageId)?.content ?? '';
+    expect(replySingle.toLowerCase()).toContain('unavailable');
+    expect(replySingle).toContain('429');
+    expect(replySingle).toContain('Dinner');
+    expect(turnSingleWord.toolTraces.some((t) => t.toolName === 'search_restaurants' && t.ok)).toBe(true);
+
+    // Basic Mode accepts "It's raining" during 429 without fabricating measurements
+    clearWeatherCache();
+    const turnRainCue = await runAgentTurn({
+      userId,
+      message: "It's raining",
+      mode: 'basic',
+      authStore,
+      commerceStore,
+      chatStore,
+      emitEvent: () => {},
+      signal: new AbortController().signal,
+      weatherFetchFn: rateLimitedFetch,
+      now: new Date('2026-12-27T13:30:00Z'),
+    });
+    const msgsRain = await chatStore.listMessages(userId, turnRainCue.conversationId);
+    const replyRain = msgsRain.find((m) => m.id === turnRainCue.assistantMessageId)?.content ?? '';
+    expect(replyRain.toLowerCase()).toContain('unavailable');
+    expect(replyRain.toLowerCase()).toContain('rainy/cool');
+    expect(replyRain).toContain('Dinner');
+
+    // GeminiProvider forwards usage telemetry + receives weather context for "weather in Bengaluru"
+    clearWeatherCache();
+    let capturedSystem = '';
+    const fakeClient = {
+      interactions: {
+        create: async (params: Record<string, unknown>) => {
+          capturedSystem = String(params.system_instruction ?? '');
+          return makeAsyncStream([
+            {
+              event_type: 'interaction.completed',
+              interaction: {
+                usage: {
+                  total_input_tokens: 120,
+                  total_output_tokens: 28,
+                  total_tokens: 148,
+                },
+                outputs: [
+                  {
+                    type: 'model_output',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'In Bengaluru right now, it is 24.5°C and partly cloudy.',
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ]);
+        },
+      },
+    } as unknown as GoogleGenAI;
+
+    const geminiProvider = new GeminiProvider({
+      apiKey: 'test-key-placeholder',
+      clientFactory: () => fakeClient,
+    });
+    const okFetch = vi.fn(async () =>
+      makeWeatherResponse(24.5, 2, { humidity: 62, precipitation: 0 })
+    ) as unknown as typeof fetch;
+
+    const turnLlm = await runAgentTurn({
+      userId,
+      message: 'weather in Bengaluru',
+      mode: 'llm',
+      authStore,
+      commerceStore,
+      chatStore,
+      emitEvent: () => {},
+      signal: new AbortController().signal,
+      agentProvider: geminiProvider,
+      weatherFetchFn: okFetch,
+      now: new Date('2026-12-27T13:30:00Z'),
+    });
+    expect(capturedSystem).toContain('responseLanguage=en');
+    expect(capturedSystem).toContain('never claim you lack external API');
+    expect(capturedSystem).toContain('weather=available (24.5°C, Partly cloudy');
+
+    const llmMsgs = await chatStore.listMessages(userId, turnLlm.conversationId);
+    const llmAssistant = llmMsgs.find((m) => m.id === turnLlm.assistantMessageId);
+    expect(llmAssistant?.metadata?.modelCalls).toBe(1);
+    expect(llmAssistant?.metadata?.usage).toEqual({
+      inputTokens: 120,
+      outputTokens: 28,
+      totalTokens: 148,
+    });
   });
 });

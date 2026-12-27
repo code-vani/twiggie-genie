@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import type { ChatLanguageHint, ToolTraceEntry } from '../../shared/types/chat.ts';
 import type { TurnContextualInfo } from '../../shared/types/context.ts';
-import { evaluateRestaurantOpenStatus } from './contextualRecommendations.ts';
+import {
+  evaluateRestaurantOpenStatus,
+  extractUserReportedWeatherCue,
+  type UserReportedWeatherCue,
+} from './contextualRecommendations.ts';
 import type {
   AgentModelProvider,
   AgentProviderResult,
@@ -67,7 +71,7 @@ function stripContextualNoiseFromQuery(rawQuery: string | null): string | null {
 function formatContextualLead(
   info: TurnContextualInfo,
   lang: ChatLanguageHint,
-  options: { includeDetails?: boolean } = {}
+  options: { includeDetails?: boolean; userWeatherCue?: UserReportedWeatherCue | null } = {}
 ): string {
   if (info.weather.status === 'available') {
     const detailsParts: string[] = [];
@@ -86,11 +90,28 @@ function formatContextualLead(
       hinglish: `${info.city} mein live weather: ${info.weather.temperatureC}°C, ${info.weather.summary}${detailSuffix} · Local time: ${info.localTimeDisplay} (${info.mealLabel}).`,
     });
   }
-  return pickText(lang, {
-    en: `Live weather for ${info.city} could not be retrieved right now (currently unavailable: ${info.weather.reason}). Local time is ${info.localTimeDisplay} (${info.mealLabel}), so suggestions are tailored by local time and opening hours only.`,
-    hi: `${info.city} का लाइव मौसम अभी उपलब्ध नहीं हो सका (${info.weather.reason})। स्थानीय समय ${info.localTimeDisplay} (${info.mealLabel}) है, इसलिए सुझाव केवल समय और खुलने के घंटों पर आधारित हैं।`,
-    hinglish: `${info.city} ka live weather abhi retrieve nahi ho saka (unavailable: ${info.weather.reason}). Local time ${info.localTimeDisplay} (${info.mealLabel}) hai, isliye suggestions sirf local time aur open hours ke hisab se hain.`,
-  });
+  const cueNote =
+    options.userWeatherCue === 'rain_or_cool'
+      ? pickText(lang, {
+          en: ' Noted your rainy/cool weather note — highlighting warm comfort options alongside local time and opening hours.',
+          hi: ' आपने बारिश/ठंडे मौसम का उल्लेख किया है — स्थानीय समय और खुले रेस्टोरेंट के साथ गरमा-गरम आरामदायक विकल्प प्राथमिकता पर हैं।',
+          hinglish: ' Aapne barish/thanda mausam bataya hai — local time aur open hours ke saath warm comfort options prioritize kiye hain.',
+        })
+      : options.userWeatherCue === 'hot'
+        ? pickText(lang, {
+            en: ' Noted your warm weather note — highlighting lighter, refreshing options alongside local time and opening hours.',
+            hi: ' आपने गर्मी का उल्लेख किया है — स्थानीय समय और खुले रेस्टोरेंट के साथ हल्के विकल्प प्राथमिकता पर हैं।',
+            hinglish: ' Aapne garmi batayi hai — local time aur open hours ke saath light aur refreshing options prioritize kiye hain.',
+          })
+        : '';
+
+  return (
+    pickText(lang, {
+      en: `Live weather for ${info.city} could not be retrieved right now (currently unavailable: ${info.weather.reason}). Local time is ${info.localTimeDisplay} (${info.mealLabel}), so suggestions are tailored by local time and opening hours only.`,
+      hi: `${info.city} का लाइव मौसम अभी उपलब्ध नहीं हो सका (${info.weather.reason})। स्थानीय समय ${info.localTimeDisplay} (${info.mealLabel}) है, इसलिए सुझाव केवल समय और खुलने के घंटों पर आधारित हैं।`,
+      hinglish: `${info.city} ka live weather abhi retrieve nahi ho saka (unavailable: ${info.weather.reason}). Local time ${info.localTimeDisplay} (${info.mealLabel}) hai, isliye suggestions sirf local time aur open hours ke hisab se hain.`,
+    }) + cueNote
+  );
 }
 
 function pickText(lang: ChatLanguageHint, copy: { en: string; hi: string; hinglish: string }): string {
@@ -986,7 +1007,11 @@ export class BasicModeProvider implements AgentModelProvider {
         const requireJain =
           context.constraintLedger.strictDiet === 'jain' || extracted.stricterDietRequested === 'jain';
         const isDirectWeatherAsk = isDirectWeatherOrTimeQuestion(context.userMessage, extracted);
-        const isContextualAsk = isDirectWeatherAsk || isContextualRecommendationQuery(context.userMessage);
+        const userWeatherCue = extractUserReportedWeatherCue(context.userMessage);
+        const isContextualAsk =
+          isDirectWeatherAsk ||
+          userWeatherCue !== null ||
+          isContextualRecommendationQuery(context.userMessage);
         const searchQuery = isDirectWeatherAsk
           ? null
           : isContextualAsk
@@ -1034,7 +1059,10 @@ export class BasicModeProvider implements AgentModelProvider {
         if (restaurants.length === 0) {
           if (isContextualAsk && context.contextualInfo) {
             replyParts.push(
-              formatContextualLead(context.contextualInfo, lang, { includeDetails: isDirectWeatherAsk })
+              formatContextualLead(context.contextualInfo, lang, {
+                includeDetails: isDirectWeatherAsk,
+                userWeatherCue,
+              })
             );
           }
           const why = res.data.why_nothing_matched as {
@@ -1115,7 +1143,10 @@ export class BasicModeProvider implements AgentModelProvider {
         const targetCityName = extracted.city ?? profile.city;
         if (isContextualAsk && contextualInfo) {
           lines.push(
-            formatContextualLead(contextualInfo, lang, { includeDetails: isDirectWeatherAsk })
+            formatContextualLead(contextualInfo, lang, {
+              includeDetails: isDirectWeatherAsk,
+              userWeatherCue,
+            })
           );
           if (currentlyWithinHours.length === 0) {
             lines.push(

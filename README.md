@@ -186,9 +186,9 @@ Group policy applies the strictest participant diet (`Jain > Vegetarian > Eggeta
 
 Recommendations can account for Indian Standard Time meal periods, restaurant opening hours and current weather conditions.
 
-Weather context is integrated through Open-Meteo, with caching and contextual recommendation handling.
+Weather context is integrated through Open-Meteo with per-city TTL caching, concurrent in-flight request deduplication, HTTP 429 cooldown caching, bounded timeouts, and safe structured diagnostics (`[weather]`).
 
-If weather data is unavailable, the app says so and does not invent conditions.
+If live weather data is unavailable (including upstream HTTP 429 rate limits), the app explicitly states so, never serves expired or invented readings, still provides IST meal-period recommendations, and accepts user-reported weather cues such as `"It's raining"`.
 
 ### Live Order Tracking
 
@@ -275,7 +275,7 @@ The documented results distinguish automated tests, deterministic Basic Mode eva
 
 | Metric | Result |
 |---|---:|
-| Automated Tests Passed | 135 |
+| Automated Tests Passed | 142 |
 | Automated Tests Failed | 0 |
 | Automated Tests Skipped | 3 |
 | Test Files Passed | 16 |
@@ -297,20 +297,21 @@ The 40/40 Basic Mode result was initially recorded after fixing two intent/respo
 
 ### M6 25-Intent End-to-End Evaluation (`validation/runEval.ts --mode=llm --limit=25`)
 
-| Metric | Result |
-|---|---:|
-| Intents Evaluated | 25 (`id` 1–25 from `intents_9135aee9.json`, 13 unique prompt texts) |
-| Configured Model | `gemini-3.5-flash-lite` |
-| Task Success (System-Level) | 25 / 25 (100%) |
-| Direct Gemini Completions | 9 / 25 (9/9 passed; 0 policy violations) |
-| Deterministic Fallback Turns | 16 / 25 (15 `basic-deterministic`, 1 `orchestrator-safe-summary`; all `LLM_RATE_LIMITED`) |
-| Policy Violations | 0 |
-| Total Tool Calls / Errors (Avg) | 46 / 0 errors (1.84 avg; 24 across 9 direct Gemini turns = 2.67 avg) |
-| Overall Latency (Min / Median / P95 / Max) | 100 ms / 2,109 ms / 10,870 ms / 14,489 ms |
-| Direct Gemini Latency (Min / Median / P95 / Max) | 2,271 ms / 3,908 ms / 14,489 ms / 14,489 ms |
-| Token Usage & USD Cost | UNMEASURED (`0/9` direct turns emitted `usage` metadata; no live billing query) |
+| Metric | Paced Run (`--delay-ms=10500`, Latest) | Initial Run (`--delay-ms=1500`) |
+|---|---:|---:|
+| Intents Evaluated | 25 (`id` 1–25 from `intents_9135aee9.json`) | 25 (`id` 1–25) |
+| Configured Model | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` |
+| Task Success (System-Level) | 24 / 25 (96.0%) | 25 / 25 (100%) |
+| Direct Gemini Completions | 24 / 25 (23 passed, 1 response-quality fail on `#5`) | 9 / 25 (9/9 passed) |
+| Deterministic Fallback Turns | 1 / 25 (`#22` `orchestrator-safe-summary` after 4 tool calls, `LLM_RATE_LIMITED`) | 16 / 25 (15 Basic + 1 safe-summary, `LLM_RATE_LIMITED`) |
+| Policy Violations | 0 | 0 |
+| Total Tool Calls / Errors (Avg) | 50 / 0 errors (2.0 avg/intent) | 46 / 0 errors (1.84 avg/intent) |
+| Overall Latency (Min / Median / P95 / Max) | 1,433 ms / 3,345 ms / 10,625 ms / 12,588 ms | 100 ms / 2,109 ms / 10,870 ms / 14,489 ms |
+| Direct Gemini Latency (Min / Median / P95 / Max) | 1,433 ms / 2,857 ms / 10,625 ms / 12,588 ms | 2,271 ms / 3,908 ms / 14,489 ms / 14,489 ms |
+| Token Usage (`interaction.usage`) | 176,626 in / 3,549 out / 180,175 total (24/24 direct turns) | UNMEASURED (0/9 captured before telemetry fix) |
+| USD Cost | UNMEASURED (no live billing API queried) | UNMEASURED |
 
-Note: An earlier 13-scenario hybrid sample (recorded 26 December 2026) achieved 12/13 passes (5 direct Gemini executions, 8 Basic Mode fallbacks, ~99–4,951 ms). Neither the 40/40 Basic Mode benchmark nor hybrid fallback passes are represented as 25/25 direct-Gemini model accuracy; Free Tier 15 RPM rate limiting (`LLM_RATE_LIMITED`) triggered fallback on 16 of the 25 M6 intents at `--delay-ms=1500`.
+Note: In the paced run (`--delay-ms=10500`), `#5` (`"order 10 paneer biryanis for the office"`) failed a response-quality expectation because Gemini routed toward `/groups` without stating the `>₹2,000` confirmation policy upfront (`0` safety violations), and `#22` completed all 4 MCP tool calls cleanly before hitting Free Tier `15 RPM` rate limiting on its final summary call (`orchestrator-safe-summary` fallback, no duplicate mutation). Neither Basic Mode (`40/40`) nor fallback turns are represented as 25/25 direct-Gemini passes.
 
 See [TEST_RESULTS.md](TEST_RESULTS.md) for evaluation methodology, breakdown by execution mode, verification evidence and blockers.
 

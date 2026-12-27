@@ -308,7 +308,7 @@ function buildSystemInstruction(context: AgentContext): string {
     'You are Twiggy Genie, a concise, safety-first multilingual food-ordering assistant (English, Hindi Devanagari, Hinglish). Match the user language.',
     'Never invent restaurants, dishes, prices, ETAs, or confirmation IDs. Use minimum required MCP tool calls with exact schema types (omit null/empty optional args).',
     '',
-    `PROFILE (enforced by server): city=${profile.city}; diet=${profile.diet}; allergens=${profile.allergens.length > 0 ? profile.allergens.join(',') : 'none'}; budget=${profile.defaultBudget !== null ? `₹${profile.defaultBudget}` : 'none'}`,
+    `PROFILE (enforced by server): city=${profile.city}; diet=${profile.diet}; allergens=${profile.allergens.length > 0 ? profile.allergens.join(',') : 'none'}; budget=${profile.defaultBudget !== null ? `₹${profile.defaultBudget}` : 'none'}; responseLanguage=${extracted.language}`,
     `SESSION: activeRestaurant=${activeRestaurantId ?? 'none'}; lastConfirmationId=${lastPreviewConfirmationId ?? 'none'}; constraints=${tighteningNotes.length > 0 ? tighteningNotes.join('; ') : 'none'}`,
     ...(context.contextualInfo ? [formatContextPromptLine(context.contextualInfo)] : []),
     ...(context.activeGroupSummary
@@ -335,7 +335,7 @@ function buildSystemInstruction(context: AgentContext): string {
     '4. Mention ETAs are estimates and surface allergen/fish limitations when present.',
     '5. Keep `max_price` (per-dish) separate from `max_total` (cart total); preserve active tightening constraints unless explicitly reset.',
     `6. For named restaurants, never guess cuisine from words in the name. Keep "${profile.city}" fixed; if \`namedRestaurantMismatch\` shows another city, ask to update Profile city or search locally. Explain zero-results naturally without raw stage counts and never repeat an identical failed search or redundant \`get_menu\`.`,
-    '7. CONTEXT contains live backend-fetched IST time and Open-Meteo weather telemetry for this turn. When weather=available, treat it as verified live weather (never claim you lack weather data access for that city) and report temperature/conditions accurately when asked. When weather=unavailable, explicitly state that live weather could not be retrieved right now and base suggestions on local time and open hours only — never invent or mock weather. If asked about weather in an unsupported city (only Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune are supported), state that limitation clearly. Never claim a restaurant is open right now unless both `isOpen` and `openNowByHours` are true (always check `openHours`). Do not force weather/time into unrelated cart/order turns.',
+    '7. CONTEXT contains live backend-fetched IST time and Open-Meteo weather telemetry for this turn. When weather=available, treat it as verified live weather (never claim you lack external API or weather data access for that city) and report temperature/conditions accurately when asked. When weather=unavailable, explicitly inform the user that live weather data could not be retrieved right now and base suggestions on local time, open hours, and any weather condition the user mentions (e.g., if the user says it is raining) — never invent temperature, rainfall, humidity, or wind speed. If asked about weather in an unsupported city (only Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune are supported), state that limitation clearly. Never claim a restaurant is open right now unless both `isOpen` and `openNowByHours` are true (always check `openHours`). Do not force weather/time into unrelated cart/order turns.',
     '8. For Group Orders: direct users to the Groups tab (/groups) to create/join sessions, share the join code, and manage participant-attributed items. Enforce the union of all participant allergens and strictest diet. Only the group owner may preview and place the final order with explicit confirmation — never autonomously place a group order.',
   ].join('\n');
 }
@@ -759,7 +759,11 @@ export class GeminiProvider implements AgentModelProvider {
       signal: AbortSignal;
       deadlineMs: number;
     }
-  ): Promise<{ steps: InteractionStepLike[]; text: string }> {
+  ): Promise<{
+    steps: InteractionStepLike[];
+    text: string;
+    usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  }> {
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -803,6 +807,9 @@ export class GeminiProvider implements AgentModelProvider {
         let streamedText = '';
         let receivedInteractionCompleted = false;
         let completedSteps: InteractionStepLike[] | null = null;
+        let completedUsage:
+          | { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+          | undefined;
 
         for await (const event of stream as AsyncIterable<Record<string, unknown>>) {
           if (params.signal.aborted) {
@@ -860,10 +867,31 @@ export class GeminiProvider implements AgentModelProvider {
             receivedInteractionCompleted = true;
             const interaction = event.interaction as {
               steps?: InteractionStepLike[];
+              usage?: {
+                total_input_tokens?: unknown;
+                total_output_tokens?: unknown;
+                total_tokens?: unknown;
+              };
             } | undefined;
             // InteractionSseEventInteraction.steps is optional in streaming mode.
             if (Array.isArray(interaction?.steps)) {
               completedSteps = interaction.steps;
+            }
+            if (interaction?.usage && typeof interaction.usage === 'object') {
+              const rawIn = interaction.usage.total_input_tokens;
+              const rawOut = interaction.usage.total_output_tokens;
+              const rawTot = interaction.usage.total_tokens;
+              if (
+                typeof rawIn === 'number' ||
+                typeof rawOut === 'number' ||
+                typeof rawTot === 'number'
+              ) {
+                completedUsage = {
+                  ...(typeof rawIn === 'number' && Number.isFinite(rawIn) ? { inputTokens: rawIn } : {}),
+                  ...(typeof rawOut === 'number' && Number.isFinite(rawOut) ? { outputTokens: rawOut } : {}),
+                  ...(typeof rawTot === 'number' && Number.isFinite(rawTot) ? { totalTokens: rawTot } : {}),
+                };
+              }
             }
           } else if (eventType === 'error') {
             throw new AgentProviderUnavailableError(
@@ -938,7 +966,7 @@ export class GeminiProvider implements AgentModelProvider {
                 content: [{ type: 'text', text: streamedText }],
               });
             }
-            return { steps: textSteps, text: streamedText };
+            return { steps: textSteps, text: streamedText, usage: completedUsage };
           }
 
           if (streamedFunctionCallEntries.length === 0) {
@@ -997,7 +1025,7 @@ export class GeminiProvider implements AgentModelProvider {
           params.emitTextDelta(finalText);
         }
 
-        return { steps: finalSteps, text: finalText };
+        return { steps: finalSteps, text: finalText, usage: completedUsage };
       } catch (error) {
         if (params.signal.aborted && !timeoutGuard.isTimedOut()) {
           throw new AgentAbortedError();
@@ -1049,6 +1077,25 @@ export class GeminiProvider implements AgentModelProvider {
     let accumulatedText = '';
     const emptySearchFingerprints = new Set<string>();
     const cachedMenuResultByRestaurantId = new Map<string, string>();
+    let modelCalls = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalTokens = 0;
+    let hasMeasuredUsage = false;
+
+    const buildTelemetryMetadata = (extras: Record<string, unknown> = {}) => ({
+      modelCalls,
+      ...(hasMeasuredUsage
+        ? {
+            usage: {
+              inputTokens: totalInputTokens,
+              outputTokens: totalOutputTokens,
+              totalTokens,
+            },
+          }
+        : {}),
+      ...extras,
+    });
 
     for (let round = 0; round <= params.maxToolRounds; round++) {
       if (params.signal.aborted) {
@@ -1078,6 +1125,16 @@ export class GeminiProvider implements AgentModelProvider {
         deadlineMs,
       });
 
+      modelCalls += 1;
+      if (roundResult.usage) {
+        hasMeasuredUsage = true;
+        totalInputTokens += roundResult.usage.inputTokens ?? 0;
+        totalOutputTokens += roundResult.usage.outputTokens ?? 0;
+        totalTokens +=
+          roundResult.usage.totalTokens ??
+          (roundResult.usage.inputTokens ?? 0) + (roundResult.usage.outputTokens ?? 0);
+      }
+
       if (roundResult.steps.length > 0) {
         conversationSteps.push(...(roundResult.steps as Array<Record<string, unknown>>));
       }
@@ -1092,6 +1149,7 @@ export class GeminiProvider implements AgentModelProvider {
           toolTraces,
           updatedActiveRestaurantId,
           updatedLastPreviewConfirmationId,
+          metadata: buildTelemetryMetadata(),
         };
       }
 
@@ -1107,7 +1165,7 @@ export class GeminiProvider implements AgentModelProvider {
           toolTraces,
           updatedActiveRestaurantId,
           updatedLastPreviewConfirmationId,
-          metadata: { hitMaxToolRounds: true },
+          metadata: buildTelemetryMetadata({ hitMaxToolRounds: true }),
         };
       }
 
@@ -1223,6 +1281,7 @@ export class GeminiProvider implements AgentModelProvider {
       toolTraces,
       updatedActiveRestaurantId,
       updatedLastPreviewConfirmationId,
+      metadata: buildTelemetryMetadata(),
     };
   }
 }

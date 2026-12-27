@@ -309,6 +309,7 @@ export function GenieChatView({
   }, [activeConversation?.id, activeConversation?.mode]);
 
   useEffect(() => {
+    if (initialPrompt?.trim()) return;
     let active = true;
     fetchTurnContext(token)
       .then((ctx) => {

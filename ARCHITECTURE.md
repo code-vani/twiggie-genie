@@ -163,11 +163,11 @@ Hard safety constraints and soft preferences are maintained separately. A saved 
 
 ### Context enrichment
 
-The contextual recommendation module derives the local IST meal period and can request weather context from Open-Meteo. Weather retrieval uses bounded timeouts and a per-city cache. If the provider is unavailable, weather is treated as unavailable rather than fabricated.
+The contextual recommendation module derives the local IST meal period and requests weather context from Open-Meteo. Weather retrieval uses bounded timeouts (`4000 ms`), per-city TTL caching (`15 min`), concurrent in-flight request deduplication, HTTP 429 cooldown caching (`Retry-After` or `60s` default), and safe structured `[weather]` diagnostics (no coordinates or secrets). When the provider is unavailable or rate-limited, weather remains explicitly unavailable rather than serving expired cache or inventing conditions, while user-reported cues (such as `"It's raining"`) remain usable for meal recommendations. `GenieChatView` also skips its initial `GET /api/context` fetch when launching directly with an `initialPrompt` so `/api/chat/stream` serves the turn context cleanly without duplicate upstream fetches.
 
 ### Provider selection
 
-The provider factory selects the configured provider. The primary provider uses Gemini through `@google/genai` and the Interactions API, with streaming enabled and `store: false`. The fallback is BasicModeProvider, which handles supported requests deterministically and uses the same MCP-backed commerce infrastructure.
+The provider factory selects the configured provider. The primary provider uses Gemini through `@google/genai` and the Interactions API, with streaming enabled, `store: false`, and token usage (`interaction.usage`) plus `modelCalls` telemetry forwarded into persisted turn metadata. The fallback is BasicModeProvider, which handles supported requests deterministically and uses the same MCP-backed commerce infrastructure.
 
 Provider failures and timeouts are handled by the orchestrator. An uncertain mutating operation must not be blindly replayed.
 
@@ -319,7 +319,7 @@ Voice does not introduce a separate order-execution path. All requests remain su
 | Policy violation | Backend rejection |
 | Expired confirmation | Confirmation rejected |
 | Replayed confirmation | Replay rejected |
-| Unavailable weather | Weather context unavailable |
+| Unavailable or rate-limited weather | Weather stays explicitly unavailable (bounded 429 cooldown cache, no stale/invented data); meal-period & user cues still supported |
 | Unsupported or ambiguous request | Clarification or safe fallback |
 
 An uncertain mutating operation is not automatically replayed because doing so could create duplicate side effects.
