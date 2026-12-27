@@ -319,6 +319,7 @@ See [TEST_RESULTS.md](TEST_RESULTS.md) for evaluation methodology, breakdown by 
 
 - Dataset hard validation errors: 0.
 - JSON/CSV parity: 100%.
+- Contextual recommendation & weather resilience suite: 12 passing tests (`tests/contextualRecommendations.test.ts`), alongside one observed live Render weather reading (`Bengaluru`, `23.5°C`, `Partly cloudy`, `54% humidity`; intermittent shared-IP Open-Meteo 429 limits remain an operational boundary).
 - MCP server tool registration and invocation covered by automated tests.
 - Group ordering tested across owner and participant sessions.
 - Backend policy enforcement exercised through automated test scenarios.

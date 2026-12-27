@@ -2,7 +2,7 @@
 
 **Last updated:** 27 December 2026  
 **Current phase:** Phase 5 — Release Readiness, Evaluation and Submission Preparation  
-**Project status:** Core implementation, Free Tier–paced M6 evaluation, and weather deduplication/cooldown fixes completed locally; Render redeploy and live verification remain.
+**Project status:** Latest implementation and M6 evaluation are pushed and deployed on Render; at least one live Render weather check succeeded (Bengaluru, 23.5°C, partly cloudy, 54% humidity), while full live verification and DB integration checks remain.
 
 ## 1. Current status
 
@@ -178,18 +178,17 @@ The MCP automated test suite recorded eight passing tests covering tool registra
 
 ### P1 — Deployed weather failure handling
 
-**Status: CODE FIXES COMPLETED LOCALLY; AWAITING RENDER REDEPLOY & LIVE VERIFICATION**
+**Status: DEPLOYED WITH PARTIAL LIVE OBSERVATION; INTERMITTENT 429 MONITORING ONGOING**
 
-The deployed Open-Meteo provider previously returned HTTP 429 on Render's shared outbound IPs, while an earlier un-deployed build also lacked updated Rule 7 system prompts and client/server request deduplication.
+The latest weather deduplication, HTTP 429 cooldown caching, structured `[weather]` diagnostics, Rule 7/language prompt updates, and `GenieChatView` `initialPrompt` duplicate-fetch skip have been pushed and deployed.
 
-Implemented locally (verified via 12 automated tests in `tests/contextualRecommendations.test.ts` and a live local Open-Meteo `200 OK` check):
-- Concurrent in-flight request deduplication per city/cache.
-- HTTP 429 cooldown caching honoring `Retry-After` (or 60s default) without serving stale cache or inventing weather data.
-- Safe structured `[weather]` JSON diagnostics (provider, city, status, duration, cache status, error category; zero coordinates/secrets).
-- Client-side `initialPrompt` `/api/context` duplicate-fetch skip in `GenieChatView`, plus consistent handling for `"weather"`, `"weather in Bengaluru"`, and user-reported `"It's raining"` across Basic and LLM modes.
+Verified coverage and live status:
+- **Automated suite (`tests/contextualRecommendations.test.ts`):** `12 / 12` tests passed (in-flight deduplication, HTTP 429 `Retry-After`/60s cooldown recovery, safe structured `[weather]` logs, `"weather"` / `"weather in Bengaluru"` / `"It's raining"`, and `GeminiProvider` usage telemetry).
+- **Render production observation:** Render has returned at least one successful live weather response (`Bengaluru`, `23.5°C`, `Partly cloudy`, `54% humidity`).
+- **Operational caveat:** Because Open-Meteo enforces per-IP limits without an API key on Render's shared outbound IPs, this single successful response is recorded strictly as a verified production observation — **not** proof that intermittent HTTP 429 errors under shared Render egress load are permanently eliminated.
 
-Remaining acceptance step:
-- Commit, push, redeploy on Render, and verify `/api/context`, Render `[weather]` logs, and `"weather"` / `"weather in Bengaluru"` / `"It's raining"` in live production.
+Remaining verification:
+- Continue monitoring `/api/context`, Render `[weather]` logs (`cacheStatus` / `upstreamHttpStatus`), and degraded `"It's raining"` / `429` behavior under sustained traffic.
 
 ### P2 — Database integration tests
 
@@ -203,23 +202,22 @@ Acceptance criteria:
 
 ### P2 — Final deployment smoke test
 
-**Status: RECOMMENDED BEFORE SUBMISSION (AFTER REDEPLOY)**
+**Status: PARTIALLY EXERCISED; REMAINING LIVE CHECKS OPEN**
 
 Acceptance criteria:
-- Confirm the redeployed Render application loads.
-- Verify authentication and profile access.
+- Confirm all deployed Render routes and auth/profile access end-to-end.
 - Verify restaurant discovery and cart flow.
 - Verify Safety Receipt and confirmation.
 - Verify tracking and cancellation.
 - Verify chat fallback behaviour.
-- Verify weather and contextual recommendations (`"weather"`, `"weather in Bengaluru"`, `"It's raining"`) in live production.
+- Verify live Bengaluru weather response (`23.5°C, partly cloudy, 54% humidity` observed at least once) alongside remaining degraded/429 and contextual recommendation smoke checks.
 - Verify group and voice entry points.
-- Check deployed logs (`[weather]`) and uncaught errors.
+- Check deployed Render `[weather]` and server logs for intermittent 429s or uncaught errors.
 
 ## 5. Known limitations
 
-- The deployed Render environment shares outbound egress IPs with other Render services and previously encountered Open-Meteo HTTP 429 rate limits; updated cooldown/dedup/prompt code awaits commit/push and Render redeploy.
-- Free Tier Gemini `15 RPM` rate limits can still trigger isolated fallbacks on 4+ tool-round turns (`#22` at `--delay-ms=10500`), and USD cost remains unmeasured without a billing API (raw token counts are now measured).
+- Open-Meteo requires no API key and rate-limits by outbound IP on Render's shared egress pool; despite at least one successful live Bengaluru observation (`23.5°C, partly cloudy, 54% humidity`), intermittent HTTP 429 rate limits can still recur and intentionally keep weather `unavailable` during cooldown.
+- Free Tier Gemini `15 RPM` rate limits can still trigger isolated fallbacks on 4+ tool-round turns (`#22` at `--delay-ms=10500`), and USD cost remains unmeasured without a billing API (raw token counts are measured: `180,175` total tokens across `24/24` direct turns).
 - Three database integration tests were skipped in the documented shell run because `DATABASE_URL` was unavailable.
 - Orders are simulated; real payment processing and restaurant fulfilment are not claimed.
 
@@ -236,21 +234,21 @@ Acceptance criteria:
 - [x] Hindi/Hinglish support.
 - [x] Voice integration.
 - [x] Group-ordering implementation.
-- [x] Contextual recommendation implementation.
-- [x] Automated test suite recorded (`142` passed, `3` DB skipped).
-- [x] M6 25-intent paced evaluation + token telemetry recorded (`24/25` direct Gemini, `180,175` tokens).
+- [x] Contextual recommendation implementation (`12` weather tests + live Render Bengaluru `23.5°C` observation).
+- [x] Automated test suite recorded (`142` passed, `0` failed, `3` DB skipped).
+- [x] M6 25-intent paced evaluation + token telemetry recorded (`24/25` pass, `24` direct Gemini [`23` pass + `#5` quality fail], `1` fallback `#22`, `180,175` tokens, `UNMEASURED` USD cost).
 - [x] Dataset validation recorded.
 - [x] Architecture documentation.
 - [x] Evaluation documentation.
 - [x] Dataset-backed checkout city/address compatibility validation.
 - [x] Group ordering exercised across separate owner and participant sessions.
 - [x] MCP server automated test suite recorded (8 passing tests).
-- [ ] Commit, push, and redeploy latest weather/telemetry fixes to Render.
+- [x] Latest implementation and M6 evaluation pushed to repository.
 - [ ] Database integration tests rerun with configured `DATABASE_URL`.
-- [ ] Final deployed smoke test recorded on Render.
+- [ ] Remaining end-to-end Render production smoke checks & sustained 429 log review completed.
 
 ## 7. Phase exit criteria
 
-Phase 5 core implementation and local evaluation are complete. Before submission, commit/push and redeploy to Render so live production picks up the weather deduplication/cooldown and prompt updates, run the final deployed Render smoke test (including `[weather]` logs), and rerun the three skipped database integration tests where `DATABASE_URL` is configured.
+Core implementation, the paced M6 evaluation, and the latest repository push are complete, and Render has produced at least one successful live weather reading (`Bengaluru, 23.5°C, partly cloudy, 54% humidity`). Remaining operational checks before final submission are completing the remaining live Render smoke/log checks (without overclaiming that shared-IP Open-Meteo 429s are eliminated) and rerunning the three skipped database integration tests where `DATABASE_URL` is configured.
 
-**Current status: Local fixes, 142-test suite, and paced M6 25-intent evaluation verified; Render redeploy and live production smoke test remain.**
+**Current status: Latest implementation and M6 evaluation pushed/deployed with one verified live Render Bengaluru weather observation; remaining Render smoke checks and DB integration rerun remain.**

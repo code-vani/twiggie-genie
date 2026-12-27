@@ -263,7 +263,7 @@ Coverage includes Indian Standard Time meal-period detection, restaurant opening
 ### Live vs deployed weather status
 
 - **Local verification (27 Dec 2026):** Live Open-Meteo retrieval succeeded from the local environment (`fetchCityWeather('Bengaluru')` -> `200 OK`, `23.9°C`, `Partly cloudy`, `998 ms`).
-- **Deployed Render environment (`twiggie-genie-4v58.onrender.com`):** Previously observed returning HTTP 429 from Open-Meteo on shared Render egress IP addresses, alongside an earlier un-deployed backend revision. In-flight deduplication, 429 cooldown caching, prompt language/API-access rules, and `GenieChatView` mount request de-duplication have been implemented locally and verified with mocked 429 unit tests; they require commit/push, Render redeploy, and live Render re-verification before production behavior is considered verified.
+- **Deployed Render environment (`twiggie-genie-4v58.onrender.com`):** Previously returned HTTP 429 from Open-Meteo on shared Render egress IP addresses on an earlier build. After pushing the latest weather deduplication, HTTP 429 cooldown caching, structured `[weather]` diagnostics, and prompt updates, Render has returned at least one successful live weather response (`Bengaluru`, `23.5°C`, `Partly cloudy`, `54% humidity`). Because Open-Meteo rate-limits per outbound IP without an API key, this single production observation does not prove intermittent shared-egress HTTP 429 errors are permanently eliminated; remaining live smoke checks and `[weather]` log monitoring stay open.
 
 ## 12. Dataset integrity audit
 
@@ -353,7 +353,7 @@ Restaurant-city and delivery-address compatibility is checked against the canoni
 
 ### C. Weather provider rate limiting
 
-Open-Meteo enforces per-IP rate limits without an API key, which triggered HTTP 429 on Render's shared outbound IPs during deployed testing (while succeeding `200 OK` locally). Local code updates now deduplicate concurrent weather fetches, apply a bounded HTTP 429 cooldown cache (honoring `Retry-After` or 60s default), avoid duplicate `/api/context` calls on `initialPrompt` launches, log safe structured `[weather]` diagnostics, handle user-reported cues like `"It's raining"`, and keep weather explicitly unavailable without ever serving stale cache or inventing conditions. Render redeployment and live Render verification remain pending user push/deploy.
+Open-Meteo requires no API key and enforces per-IP rate limits, which triggered HTTP 429 on Render's shared outbound IPs during earlier deployed testing. The pushed implementation deduplicates concurrent weather fetches, applies a bounded HTTP 429 cooldown cache (honoring `Retry-After` or 60s default), skips redundant mount `/api/context` fetches when `initialPrompt` is supplied, logs safe structured `[weather]` diagnostics, handles user-reported cues like `"It's raining"`, and keeps weather explicitly unavailable during cooldown without ever serving stale cache or inventing conditions. Render has since returned at least one successful live weather reading (`Bengaluru`, `23.5°C`, `Partly cloudy`, `54% humidity`), recorded as a live observation rather than proof against future intermittent shared-IP 429s; ongoing live monitoring remains open.
 
 ### D. Group participant verification
 
@@ -379,15 +379,15 @@ The test environment verifies application order flows, not real payment processi
 
 The strongest repeatable evidence for Twiggy Genie is:
 
-1. 142 passing automated tests (`npm test`, 27 Dec 2026; 3 DB tests skipped without `DATABASE_URL`).
+1. 142 passing automated tests (`npm test`, 27 Dec 2026; 0 failed, 3 DB tests skipped without `DATABASE_URL`).
 2. Zero failed tests in the recorded full-suite run.
 3. 40/40 deterministic Basic Mode intents (`validation/runEval.ts --mode=basic --all`, 0 violations, 2–167 ms).
-4. 24/25 paced M6 evaluation (`validation/runEval.ts --mode=llm --limit=25 --delay-ms=10500`, 24 direct Gemini turns [23 pass, `#5` quality fail], 1 safe fallback [`#22`], 0 policy violations, 180,175 tokens).
+4. 24/25 paced M6 evaluation (`validation/runEval.ts --mode=llm --limit=25 --delay-ms=10500`, 24 direct Gemini turns [23 pass, `#5` quality fail], 1 safe fallback [`#22`], 0 policy violations, 180,175 tokens, `UNMEASURED` USD cost).
 5. Baseline `--delay-ms=1500` M6 run (`25/25`, 9 direct + 16 fallback) and 26 Dec 13-scenario sample (`12/13`, 5 direct + 8 fallback).
-6. Dedicated MCP, group-ordering, policy, dataset, voice, contextual weather, and frontend test suites.
+6. Dedicated MCP (8), group-ordering (7), policy (12), dataset (7), voice (7), contextual weather (12), and frontend (9) test suites.
 7. Zero hard dataset validation errors.
 8. Successful TypeScript type-checking and production build.
 
-The report also records operational boundaries: Free Tier Gemini 15 RPM rate limiting during heavy 4-round tool turns (`#22` at `--delay-ms=10500`), `#5` response-quality miss on upfront ₹2,000 policy phrasing, `UNMEASURED` USD billing cost (raw token counts now measured), deployed Render weather-provider HTTP 429 behavior awaiting redeploy verification, database integration tests skipped without `DATABASE_URL`, and simulated rather than real-world order fulfilment.
+The report also records operational boundaries: Free Tier Gemini 15 RPM rate limiting during heavy 4-round tool turns (`#22` at `--delay-ms=10500`), `#5` response-quality miss on upfront ₹2,000 policy phrasing, `UNMEASURED` USD billing cost (raw token counts measured across 24/24 direct turns), at least one successful live Render weather observation (`Bengaluru, 23.5°C, partly cloudy, 54% humidity`) without claiming shared-IP Open-Meteo HTTP 429s are permanently eliminated, database integration tests skipped without `DATABASE_URL`, and simulated rather than real-world order fulfilment.
 
 **The purpose of this report is reproducibility and transparency: each number is tied to a recorded test run, and known limitations remain visible.**

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | **Google Gemini** | Primary natural-language understanding, multi-turn conversation, contextual food recommendations, clarification generation, and agent tool selection through the Google GenAI Interactions API. Supports streaming responses and `store: false`. | `backend/agent/geminiProvider.ts`, `backend/agent/providerFactory.ts` (`GEMINI_API_KEY`, `LLM_MODEL`) |
 | **Deterministic Basic Mode (No LLM)** | Rule-based English, Hindi, and Hinglish intent extraction and response generation. Automatically provides a fallback when Basic Mode is configured, the Gemini API key is unavailable, or Gemini cannot be used. | `backend/agent/intentExtractor.ts`, `backend/agent/basicModeProvider.ts` |
-| **Open-Meteo Weather API (Non-AI)** | Retrieves weather information using city coordinates, with a 15-minute cache and graceful `unavailable` fallback when the service cannot provide data. No API key required. | `backend/agent/contextualRecommendations.ts` |
+| **Open-Meteo Weather API (Non-AI)** | Retrieves live weather via city coordinates using bounded `4000 ms` timeouts, a `15-minute` per-city TTL cache, concurrent in-flight request deduplication, HTTP 429 cooldown caching (`Retry-After` or `60s` default), structured `[weather]` diagnostics, and graceful `unavailable` fallback without serving stale cache or inventing conditions (user-reported cues such as `"It's raining"` remain supported). **No API key required.** | `backend/agent/contextualRecommendations.ts` |
 | **Browser Web Speech API (Client-side)** | Optional speech-to-text using `SpeechRecognition` / `webkitSpeechRecognition` and text-to-speech using `window.speechSynthesis`. Audio is handled by browser APIs and is not stored in custom backend audio storage. | `src/utils/voice.ts`, `src/components/GenieChatView.tsx` |
 
 **Model configuration:** The deployed model is controlled by `LLM_MODEL`. The exact model identifier depends on the deployment configuration.
@@ -43,13 +43,13 @@ Twiggy Genie separates probabilistic AI reasoning from deterministic backend saf
 
 ## Verification & Evaluation Boundaries
 
-- **Automated Tests:** The recorded full test run completed with 135 passed, 0 failed, and 3 skipped across 16 test files.
+- **Automated Tests:** The recorded full test run completed with 142 passed, 0 failed, and 3 skipped across 16 passing test files (2 DB integration test files skipped when `DATABASE_URL` is absent), including 12 passing contextual recommendation and weather tests (`tests/contextualRecommendations.test.ts`).
 - **Type Safety and Build:** TypeScript checks and the production build completed successfully in the recorded verification run.
 - **MCP:** The MCP server exposes eight registered tools. Automated MCP tests cover tool registration and invocation behaviour.
 - **Group Ordering:** Owner and participant workflows have been verified, including participant isolation and owner-controlled checkout.
 - **Policy Enforcement:** Dietary restrictions, allergen exclusions, restaurant availability, city/dataset scoping, budget constraints, and order confirmation are enforced by deterministic backend policies.
-- **AI Evaluation:** A 13-scenario hybrid evaluation achieved 12 successful outcomes across Gemini-backed execution and deterministic Basic Mode execution. This result describes combined system behaviour, not 13 direct Gemini-only executions.
-- **Weather Availability:** Weather suggestions depend on the external Open-Meteo service. If the service is unavailable or rate-limited, the application reports weather data as unavailable rather than inventing conditions.
+- **AI Evaluation:** The 40-intent deterministic Basic Mode benchmark passed `40/40` (`0` violations). In the 25-intent M6 evaluation (`validation/runEval.ts --mode=llm --limit=25`), a Free Tier–paced run (`--delay-ms=10500`) achieved `24/25` task success (`24` direct Gemini turns [`23` passed + `#5` response-quality miss], `1` `orchestrator-safe-summary` fallback on `#22`, `0` policy violations, `50` tool calls with `0` errors, `180,175` measured tokens across `24/24` direct turns, and `UNMEASURED` USD cost), alongside the earlier `--delay-ms=1500` baseline (`25/25` via `9` direct + `16` fallback) and `12/13` initial mixed sample (`5` direct + `8` fallback). Neither Basic Mode nor fallback completions are represented as 25/25 direct-Gemini executions.
+- **Weather Availability:** Weather suggestions depend on the external Open-Meteo service (no API key required). In-flight deduplication and bounded HTTP 429 cooldown caching reduce duplicate upstream calls; when Open-Meteo is unavailable or rate-limited, weather stays explicitly `unavailable` rather than using stale or invented readings, while IST meal-period and user-reported weather cues (`"It's raining"`) remain usable.
 - **Order Simulation:** The tested order workflow demonstrates the application's cart, preview, confirmation, and tracking lifecycle. It does not represent an actual restaurant order or payment transaction.
 
 ## AI-Assisted Development Disclosure
